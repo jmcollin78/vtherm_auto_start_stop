@@ -17,6 +17,9 @@ Two pure helpers mirror each other and keep the direction explicit:
   they match — ``personnalise`` when no named level matches;
 * :func:`resolve_params` (in ``algorithm``) turns a preset label back into its
   two parameters. The tables stay in ``algorithm``, the single source of truth.
+
+The temperature hysteresis is seeded like the two parameters but is not part of
+a level: it never takes part in the derivation.
 """
 
 from __future__ import annotations
@@ -33,12 +36,14 @@ from .const import (
     CONF_LEVEL,
     CONF_DT_MIN,
     CONF_STOP_MODE,
+    CONF_TEMP_HYSTERESIS,
     CONF_VTHERM_UNIQUE_ID,
     DEFAULT_ENABLED,
     DEFAULT_LEVEL,
     DEFAULT_STOP_MODE,
     DEFAULT_DT_MIN,
     DEFAULT_ERROR_THRESHOLD,
+    DEFAULT_TEMP_HYSTERESIS,
     LEVEL_PERSONNALISE,
     LEVELS,
     LEGACY_LEVEL,
@@ -56,6 +61,7 @@ SEED_KEYS = (
     CONF_LEVEL,
     CONF_DT_MIN,
     CONF_ERROR_THRESHOLD,
+    CONF_TEMP_HYSTERESIS,
     CONF_STOP_MODE,
     CONF_ENABLED,
 )
@@ -84,6 +90,7 @@ def default_config() -> dict[str, Any]:
         CONF_ENABLED: DEFAULT_ENABLED,
         CONF_DT_MIN: DEFAULT_DT_MIN,
         CONF_ERROR_THRESHOLD: DEFAULT_ERROR_THRESHOLD,
+        CONF_TEMP_HYSTERESIS: DEFAULT_TEMP_HYSTERESIS,
     }
 
 
@@ -183,6 +190,11 @@ def initial_control_defaults(
     values[CONF_LEVEL] = level
     values[CONF_DT_MIN] = dt_min
     values[CONF_ERROR_THRESHOLD] = threshold
+    # The hysteresis is independent of the level: it is seeded on its own and
+    # never feeds the level derivation above.
+    values[CONF_TEMP_HYSTERESIS] = _as_float(
+        values.get(CONF_TEMP_HYSTERESIS), DEFAULT_TEMP_HYSTERESIS
+    )
     return values
 
 

@@ -10,6 +10,7 @@ from homeassistant.util import dt as dt_util
 from custom_components.vtherm_auto_start_stop.algorithm import (
     DT_MIN,
     ERROR_THRESHOLD,
+    TEMP_HYSTERESIS,
     AutoStartStopDetectionAlgorithm,
     resolve_params,
 )
@@ -18,6 +19,7 @@ from custom_components.vtherm_auto_start_stop.const import (
     CONF_DT_MIN,
     DEFAULT_ERROR_THRESHOLD,
     DEFAULT_DT_MIN,
+    DEFAULT_TEMP_HYSTERESIS,
     LEVEL_FAST,
     LEVEL_MEDIUM,
     LEVEL_PERSONNALISE,
@@ -323,3 +325,102 @@ def test_raising_the_threshold_does_not_inflate_the_accumulation():
     algo.set_level(LEVEL_VERY_SLOW)
     algo.should_be_turned_off("heat", 20.0, 20.5, 0.0, at(30))
     assert abs(algo.accumulated_error) < ERROR_THRESHOLD[LEVEL_VERY_SLOW]
+
+
+# ---------------------------------------------------------------------------
+# Temperature hysteresis
+# ---------------------------------------------------------------------------
+
+
+def stop_then_wait(algo, mode: str, current: float) -> int:
+    """Drive a stop with a flat slope, then return a minute past ``dt_min``."""
+    minutes = 0
+    while not algo.should_be_turned_off(mode, 20.0, current, 0.0, at(minutes)):
+        minutes += 1
+        assert minutes < 200, "the stop was never detected"
+    return minutes + int(algo.dt_min) + 1
+
+
+def test_default_temp_hysteresis_is_half_a_degree():
+    """The default stays the normative 0.5 °C, so existing behaviour is kept."""
+    assert TEMP_HYSTERESIS == DEFAULT_TEMP_HYSTERESIS == 0.5
+    assert make().temp_hysteresis == 0.5
+
+
+def test_default_hysteresis_restarts_heating_only_half_a_degree_below():
+    algo = make(LEVEL_FAST)
+    minutes = stop_then_wait(algo, "heat", 21.0)
+    assert algo.should_be_turned_off("heat", 20.0, 19.6, 0.0, at(minutes)) is True
+    assert algo.should_be_turned_off("heat", 20.0, 19.5, 0.0, at(minutes + 1)) is False
+
+
+def test_custom_hysteresis_restarts_heating_closer_to_the_target():
+    """With 0.2 °C, heating restarts at ``target - 0.2``, not at ``target - 0.1``."""
+    algo = make(LEVEL_FAST)
+    algo.set_temp_hysteresis(0.2)
+    minutes = stop_then_wait(algo, "heat", 21.0)
+    assert algo.should_be_turned_off("heat", 20.0, 19.9, 0.0, at(minutes)) is True
+    assert algo.should_be_turned_off("heat", 20.0, 19.75, 0.0, at(minutes + 1)) is False
+
+
+def test_custom_hysteresis_applies_to_the_heating_stop():
+    """With 0.2 °C, a projection of ``target + 0.3`` is enough to stop."""
+    default = make(LEVEL_FAST)
+    custom = make(LEVEL_FAST)
+    custom.set_temp_hysteresis(0.2)
+    for minutes in range(0, 60):
+        decision = default.should_be_turned_off("heat", 20.0, 20.3, 0.0, at(minutes))
+        assert decision is False
+    assert stop_then_wait(custom, "heat", 20.3) > 0
+
+
+def test_custom_hysteresis_is_mirrored_for_cooling():
+    """Cooling stops at ``target - h`` and restarts at ``target + h``."""
+    default = make(LEVEL_FAST)
+    for minutes in range(0, 60):
+        decision = default.should_be_turned_off("cool", 20.0, 19.7, 0.0, at(minutes))
+        assert decision is False
+    algo = make(LEVEL_FAST)
+    algo.set_temp_hysteresis(0.2)
+    minutes = stop_then_wait(algo, "cool", 19.7)
+    assert algo.should_be_turned_off("cool", 20.0, 20.1, 0.0, at(minutes)) is True
+    assert algo.should_be_turned_off("cool", 20.0, 20.25, 0.0, at(minutes + 1)) is False
+
+
+def test_set_temp_hysteresis_preserves_the_accumulation():
+    """Like the level parameters, the hysteresis is a reading criterion."""
+    algo = make(LEVEL_VERY_SLOW)
+    minutes = 0
+    while not algo.should_be_turned_off("heat", 20.0, 22.0, 0.1, at(minutes)):
+        minutes += 1
+        assert minutes < 200, "the stop was never detected"
+    accumulated = algo.accumulated_error
+    switch_date = algo.last_switch_date
+    assert accumulated != 0
+    algo.set_temp_hysteresis(0.2)
+    assert algo.temp_hysteresis == 0.2
+    assert algo.accumulated_error == accumulated
+    assert algo.last_switch_date == switch_date
+
+
+def test_set_temp_hysteresis_does_not_change_the_level():
+    algo = make(LEVEL_MEDIUM)
+    algo.set_temp_hysteresis(0.1)
+    assert algo.level == LEVEL_MEDIUM
+    assert algo.dt_min == DT_MIN[LEVEL_MEDIUM]
+    algo.set_level(LEVEL_FAST)
+    assert algo.temp_hysteresis == 0.1
+
+
+@pytest.mark.parametrize("value", [-0.1, float("nan"), float("inf"), "bogus", None])
+def test_invalid_temp_hysteresis_falls_back_to_the_default(value):
+    algo = make()
+    algo.set_temp_hysteresis(0.2)
+    algo.set_temp_hysteresis(value)
+    assert algo.temp_hysteresis == DEFAULT_TEMP_HYSTERESIS
+
+
+def test_zero_temp_hysteresis_is_accepted():
+    algo = make()
+    algo.set_temp_hysteresis(0)
+    assert algo.temp_hysteresis == 0.0

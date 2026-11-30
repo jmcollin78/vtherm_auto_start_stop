@@ -97,6 +97,9 @@
       },
       "auto_start_stop_error_threshold": {
         "name": "auto-start/stop threshold"
+      },
+      "auto_start_stop_temp_hysteresis": {
+        "name": "auto-start/stop temperature hysteresis"
       }
     }
   },

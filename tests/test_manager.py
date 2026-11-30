@@ -13,12 +13,14 @@ from custom_components.vtherm_auto_start_stop.const import (
     ATTR_IS_STOP_DETECTED,
     ATTR_LEVEL,
     ATTR_STOP_MODE,
+    ATTR_TEMP_HYSTERESIS,
     CONF_ENABLED,
     CONF_ERROR_THRESHOLD,
     CONF_LEVEL,
     CONF_DT_MIN,
     CONF_STOP_MODE,
     DATA_MANAGERS,
+    DEFAULT_TEMP_HYSTERESIS,
     DOMAIN,
     LEVEL_FAST,
     LEVEL_MEDIUM,
@@ -230,6 +232,7 @@ def test_attribute_section_is_published_verbatim(
     assert section[ATTR_STOP_MODE] == STOP_MODE_FAN_ONLY
     assert section[ATTR_IS_STOP_DETECTED] is False
     assert section[ATTR_DTMIN] == 30
+    assert section[ATTR_TEMP_HYSTERESIS] == DEFAULT_TEMP_HYSTERESIS
     assert ATTR_ACCUMULATED_ERROR in section
 
 
@@ -595,3 +598,117 @@ async def test_parameter_change_updates_the_published_level(
     section = attributes[MANAGER_ATTRIBUTES_KEY]
     assert section[ATTR_LEVEL] == LEVEL_FAST
     assert section[ATTR_DTMIN] == DT_MIN[LEVEL_FAST]
+
+
+# ---------------------------------------------------------------------------
+# Temperature hysteresis
+# ---------------------------------------------------------------------------
+
+
+async def test_apply_temp_hysteresis_keeps_the_level_and_the_accumulation(
+    manager_factory, thermostat, add_global_entry
+):
+    """The hysteresis is independent of the level and never resets the error."""
+    from custom_components.vtherm_auto_start_stop.registry import control_state
+
+    add_global_entry(level=LEVEL_SLOW, enabled=True)
+    manager = install(manager_factory, thermostat)
+    manager._algorithm.restore(-4.0, None)
+    notifications: list[float] = []
+    original = manager._publish_update
+    manager._publish_update = lambda: (
+        notifications.append(manager.temp_hysteresis),
+        original(),
+    )[1]
+
+    await manager.apply_temp_hysteresis(0.2)
+
+    assert manager.temp_hysteresis == 0.2
+    assert manager.level == LEVEL_SLOW
+    assert manager.dt_min == DT_MIN[LEVEL_SLOW]
+    assert manager._algorithm.accumulated_error == -4.0
+    assert notifications == [0.2]
+    state = control_state(thermostat.hass, thermostat.unique_id)
+    assert state.temp_hysteresis == 0.2
+    assert state.level == LEVEL_SLOW
+    attributes: dict = {}
+    manager.add_custom_attributes(attributes)
+    assert attributes[MANAGER_ATTRIBUTES_KEY][ATTR_TEMP_HYSTERESIS] == 0.2
+    assert attributes[MANAGER_ATTRIBUTES_KEY][ATTR_LEVEL] == LEVEL_SLOW
+
+
+async def test_apply_temp_hysteresis_does_not_notify_when_nothing_changed(
+    manager_factory, thermostat, add_global_entry
+):
+    add_global_entry(level=LEVEL_SLOW, enabled=True)
+    manager = install(manager_factory, thermostat)
+    count = 0
+    original = manager._publish_update
+
+    def count_publish():
+        nonlocal count
+        count += 1
+        original()
+
+    manager._publish_update = count_publish
+    await manager.apply_temp_hysteresis(DEFAULT_TEMP_HYSTERESIS)
+    assert count == 0
+
+
+async def test_selecting_a_level_keeps_the_temp_hysteresis(
+    manager_factory, thermostat, add_global_entry
+):
+    add_global_entry(level=LEVEL_SLOW, enabled=True)
+    manager = install(manager_factory, thermostat)
+    await manager.apply_temp_hysteresis(0.1)
+
+    await manager.apply_level(LEVEL_FAST)
+    await manager.apply_parameters(45, 25)
+
+    assert manager.temp_hysteresis == 0.1
+
+
+def test_restore_without_temp_hysteresis_keeps_the_default(
+    manager_factory, thermostat, add_global_entry
+):
+    """An upgraded install has the two parameters but no stored hysteresis."""
+    add_global_entry(level=LEVEL_SLOW, enabled=True)
+    manager = manager_factory(thermostat)
+    manager.post_init({})
+    manager.restore_entity_state(True, STOP_MODE_OFF, 45, 25)
+
+    assert manager.controls_ready is True
+    assert manager.dt_min == 45
+    assert manager.error_threshold == 25
+    assert manager.temp_hysteresis == DEFAULT_TEMP_HYSTERESIS
+
+
+def test_restore_applies_a_stored_temp_hysteresis(
+    manager_factory, thermostat, add_global_entry
+):
+    add_global_entry(level=LEVEL_SLOW, enabled=True)
+    manager = manager_factory(thermostat)
+    manager.post_init({})
+    manager.restore_entity_state(True, STOP_MODE_OFF, None, None, 0.3)
+
+    assert manager.temp_hysteresis == 0.3
+    assert manager.level == LEVEL_SLOW
+
+
+async def test_controls_initialisation_without_temp_hysteresis(
+    manager_factory, thermostat, add_global_entry
+):
+    """The parameters still apply when the hysteresis was never stored."""
+    add_global_entry(level=LEVEL_SLOW, enabled=True)
+    manager = manager_factory(thermostat)
+    manager.post_init({})
+    await manager.async_initialize_controls(True, STOP_MODE_OFF, 45, 25)
+
+    assert manager.enabled is True
+    assert manager.dt_min == 45
+    assert manager.error_threshold == 25
+    assert manager.temp_hysteresis == DEFAULT_TEMP_HYSTERESIS
+
+    await manager.async_initialize_controls(True, STOP_MODE_OFF, 45, 25, 0.2)
+    assert manager.temp_hysteresis == 0.2
+    assert manager.level == LEVEL_PERSONNALISE

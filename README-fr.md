@@ -32,8 +32,8 @@ pièce s'écarte de la consigne.
   demande l'arrêt.
 - **Vous restez maîtres** — chaque thermostat reçoit une entité *auto-start/stop
   activation*, une sélection *auto-start/stop mode d'arrêt*, une sélection
-  *auto-start/stop niveau de détection* et deux entités de paramètres, directement
-  dans le tableau de bord.
+  *auto-start/stop niveau de détection* et trois entités de paramètres,
+  directement dans le tableau de bord.
   La carte UI VTherm, inchangée, les pilote exactement comme avant.
 - **Une seule configuration globale** couvre tous vos thermostats ; les
   paramètres par thermostat sont optionnels et ne sont jamais nécessaires juste
@@ -53,7 +53,8 @@ Régulièrement, le plugin prend une mesure et se pose une seule question :
    qui persiste fait monter le score ; un écart qui disparaît ne le fait pas.
 3. **Le verdict** — l'équipement se voit demander un arrêt lorsque le score
    dépasse un **seuil** *et* que la température, projetée avec sa tendance
-   actuelle (marge de sécurité de 0,5 °C), a déjà franchi la consigne.
+   actuelle, a déjà franchi la consigne d'une marge de sécurité (l'**hystérésis
+   de température**, 0,5 °C par défaut).
 4. **La libération** — lorsque l'écart change de signe (la pièce repart dans
    l'autre sens), le score est divisé par deux plutôt que remis à zéro, pour que
    une petite oscillation ne relance pas toute la détection.
@@ -84,6 +85,29 @@ l'ancienne fonctionnalité du core.
 > une valeur vous-même reclasse le niveau en *Personnalisé* dès qu'il ne
 > correspond plus à une paire nommée. La sélection de niveau ne fait que refléter
 > cette paire — elle n'en est jamais la source de vérité.
+
+### Hystérésis de température
+
+L'entité **auto-start/stop hystérésis de température** (0,0 → 1,0 °C, pas de
+0,1, **0,5 °C** par défaut) est la marge `h` autour de la consigne appliquée à
+la température projetée, pour l'arrêt comme pour le redémarrage (le seuil de
+score et la durée minimale s'appliquent toujours en plus) :
+
+| Mode           | Arrêt possible quand          | Redémarrage quand             |
+| -------------- | ----------------------------- | ----------------------------- |
+| Chauffage      | projetée ≥ consigne + `h`     | projetée ≤ consigne − `h`     |
+| Climatisation  | projetée ≤ consigne − `h`     | projetée ≥ consigne + `h`     |
+
+Une valeur plus petite redémarre l'équipement plus près de la consigne (et lui
+permet de s'arrêter avec un dépassement plus faible) ; une valeur plus grande
+laisse plus de marge avant un redémarrage et évite les cycles marche/arrêt
+rapprochés. Une pièce qui dérive lentement peut rester jusqu'à `h` de la
+consigne pendant l'arrêt : un équipement doté de sa propre bande morte large est
+donc généralement mieux servi par une petite valeur (0,1–0,2 °C).
+
+L'hystérésis est **indépendante du niveau** : elle ne fait partie d'aucune
+paire nommée, choisir un niveau ne la modifie jamais, et la modifier ne fait
+jamais passer le niveau en *Personnalisé*.
 
 ## 📋 Thermostats pris en charge
 
@@ -150,6 +174,9 @@ l'interface :
 - **auto-start/stop durée minimum avant arrêt** et **auto-start/stop seuil**
   (entités `number`) — les deux paramètres de détection eux-mêmes, modifiables
   directement et par thermostat.
+- **auto-start/stop hystérésis de température** (entité `number`) — la marge
+  autour de la consigne appliquée à la température projetée (voir
+  [Hystérésis de température](#hystérésis-de-température)).
 
 | Mode d'arrêt      | Comportement à l'arrêt automatique      | Disponibilité |
 | ----------------- | --------------------------------------- | ------------- |
@@ -174,7 +201,8 @@ appliqués.
 
 Les paramètres de détection sont déjà propres à chaque thermostat : chaque
 thermostat couvert possède ses entités **auto-start/stop durée minimum avant
-arrêt**, **auto-start/stop seuil** et **auto-start/stop niveau de détection**.
+arrêt**, **auto-start/stop seuil**, **auto-start/stop hystérésis de
+température** et **auto-start/stop niveau de détection**.
 Une entrée de configuration dédiée est donc optionnelle
 ; elle ne change que la **couverture** et les **valeurs de semence** d'un seul
 thermostat — elle n'est jamais nécessaire pour activer une pièce ni pour régler
@@ -210,18 +238,20 @@ Si vos thermostats utilisaient déjà l'auto start/stop intégré :
 
 Ce plugin n'est **pas lié à VTherm Dashboard**. Il fonctionne entièrement seul :
 
-- Les cinq contrôles (interrupteur d'activation, mode d'arrêt, niveau, durée
-  minimale, seuil d'erreur) sont des entités ordinaires de l'appareil du
-  thermostat. Vous pouvez les piloter depuis les cartes d'entité, les appels de
-  service, les automatisations ou les scripts, comme n'importe quelle entité.
+- Les six contrôles (interrupteur d'activation, mode d'arrêt, niveau, durée
+  minimale, seuil d'erreur, hystérésis de température) sont des entités
+  ordinaires de l'appareil du thermostat. Vous pouvez les piloter depuis les
+  cartes d'entité, les appels de service, les automatisations ou les scripts,
+  comme n'importe quelle entité.
 - Quand VTherm Dashboard n'est **pas** installé, le plugin ne contribue
   simplement ni carte de configuration ni widget de synthèse. Rien ne manque et
   aucune erreur n'est journalisée : les entités continuent de fonctionner
   seules.
 - Le dashboard apporte un **confort supplémentaire**, pas une obligation : le
-  menu du thermostat gagne une section qui regroupe les cinq contrôles pour une
-  édition immédiate, et la vue d'ensemble du thermostat gagne un widget de
-  synthèse (état de détection, erreur accumulée face au seuil, âge du dernier
+  menu du thermostat gagne une section qui regroupe l'interrupteur
+  d'activation, le mode d'arrêt, le niveau, la durée minimale et le seuil
+  d'erreur pour une édition immédiate, et la vue d'ensemble du thermostat
+  gagne un widget de synthèse (état de détection, erreur accumulée face au seuil, âge du dernier
   basculement, niveau dérivé).
 
 Si vous installez VTherm Dashboard **après** le plugin, rechargez le plugin (ou

@@ -30,8 +30,8 @@ drifts from the target again.
 - **Fully automatic** — no button to press: the plugin requests the stop itself.
 - **You stay in control** — each thermostat gets an *auto-start/stop enable*
   switch, an *auto-start/stop stop mode* select, an *auto-start/stop detection
-  level* select and two parameter numbers, right in the dashboard. The unchanged
-  VTherm UI card operates them exactly as before.
+  level* select and three parameter numbers, right in the dashboard. The
+  unchanged VTherm UI card operates them exactly as before.
 - **One global configuration** covers all of your thermostats; per-thermostat
   parameter overrides are optional and never needed merely to enable a room.
 - **Standalone** — auto start/stop runs entirely as this plugin, with the
@@ -49,8 +49,9 @@ Regularly, the plugin takes a measurement and asks one question:
    deviation that persists builds up the score; one that disappears does not
    grow it.
 3. **The verdict** — the device is asked to stop when the score exceeds a
-   **threshold** *and* the temperature, projected with its current trend
-   (plus a 0.5 °C safety margin), has already crossed the target.
+   **threshold** *and* the temperature, projected with its current trend, has
+   already crossed the target by a safety margin (the **temperature
+   hysteresis**, 0.5 °C by default).
 4. **Releasing the stop** — when the error changes sign (the room starts moving
    the other way), the score is halved rather than reset, so a short wobble does
    not restart the whole detection.
@@ -79,6 +80,28 @@ The default level is **Slow (30 / 10)**, the behaviour the core feature had.
 > Selecting a named level writes both values in one go; writing one value
 > yourself reclassifies the level as *Custom* when it no longer matches a named
 > pair. The level select simply reflects that pair — it never holds the truth.
+
+### Temperature hysteresis
+
+The **auto-start/stop temperature hysteresis** entity (0.0 → 1.0 °C, step
+0.1, default **0.5 °C**) is the margin `h` around the target applied to the
+projected temperature, for both the stop and the restart (the score threshold
+and the minimum duration still apply on top of it):
+
+| Mode | Stop allowed when            | Restart when                 |
+| ---- | ---------------------------- | ---------------------------- |
+| Heat | projected ≥ target + `h`     | projected ≤ target − `h`     |
+| Cool | projected ≤ target − `h`     | projected ≥ target + `h`     |
+
+A smaller value restarts the device closer to the target (and lets it stop
+with a smaller overshoot); a larger value leaves more room before a restart and
+avoids rapid on/off cycles. A slowly drifting room can sit up to `h` away from
+the target while stopped, so a device with a wide dead band of its own is
+usually better served by a small value (0.1–0.2 °C).
+
+The hysteresis is **independent of the level**: it is not part of any named
+pair, selecting a level never changes it, and changing it never turns the
+level into *Custom*.
 
 ## 📋 Supported thermostats
 
@@ -138,6 +161,9 @@ interface:
 - **auto-start/stop minimum duration before stop** and **auto-start/stop
   threshold** (numbers) — the two detection parameters themselves, editable
   directly and per thermostat.
+- **auto-start/stop temperature hysteresis** (number) — the margin around the
+  target applied to the projected temperature (see
+  [Temperature hysteresis](#temperature-hysteresis)).
 
 | Stop mode | Behaviour on an automatic stop     | Availability |
 | --------- | ---------------------------------- | ------------ |
@@ -161,7 +187,8 @@ the parameters are the criteria applied to it.
 
 Detection parameters are already per-thermostat: every covered thermostat has its
 own **auto-start/stop minimum duration before stop**, **auto-start/stop
-threshold** and **auto-start/stop detection level** entities. A
+threshold**, **auto-start/stop temperature hysteresis** and **auto-start/stop
+detection level** entities. A
 dedicated configuration entry is therefore optional; it only changes the
 **coverage** and the **initial seeds** of a single thermostat — it is never
 required to enable a room or to adjust a parameter.
@@ -194,17 +221,18 @@ If your thermostats already used the built-in auto start/stop:
 
 This plugin is **not tied to VTherm Dashboard**. It runs fully on its own:
 
-- The five controls (enable switch, stop mode, level, minimum duration, error
-  threshold) are ordinary entities of the thermostat's device. You can drive
-  them from the entity cards, the service calls, automations or scripts,
-  exactly like any other entity.
+- The six controls (enable switch, stop mode, level, minimum duration, error
+  threshold, temperature hysteresis) are ordinary entities of the thermostat's
+  device. You can drive them from the entity cards, the service calls,
+  automations or scripts, exactly like any other entity.
 - When VTherm Dashboard is **not** installed, the plugin simply contributes no
   configuration card and no summary widget. Nothing is missing and no error is
   logged: the entities keep working on their own.
 - The dashboard brings **added comfort**, not a requirement: its thermostat menu
-  gains a section grouping the five controls for immediate editing, and its
-  thermostat overview gains a summary widget (detection state, accumulated error
-  against its threshold, last switch age, derived level).
+  gains a section grouping the enable switch, stop mode, level, minimum duration
+  and error threshold for immediate editing, and its thermostat overview gains
+  a summary widget (detection state, accumulated error against its threshold,
+  last switch age, derived level).
 
 If you install VTherm Dashboard **after** the plugin, reload the plugin (or
 restart Home Assistant) so it registers its card and widget: the registration

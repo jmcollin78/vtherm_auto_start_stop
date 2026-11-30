@@ -31,11 +31,11 @@ from tests.conftest import make_entry
 VT = "vtherm-uid-1"
 
 #: The number of controls the registry creates per platform: one switch, the
-#: stop-mode select and the level select, then the two parameter numbers.
+#: stop-mode select and the level select, then the three parameter numbers.
 EXPECTED_PER_PLATFORM = {
     PLATFORM_SWITCH: 1,
     PLATFORM_SELECT: 2,
-    PLATFORM_NUMBER: 2,
+    PLATFORM_NUMBER: 3,
 }
 
 
@@ -66,7 +66,11 @@ def captured(monkeypatch):
         (select_module, ("AutoStartStopStopModeSelect", "AutoStartStopLevelSelect")),
         (
             number_module,
-            ("AutoStartStopDtMinNumber", "AutoStartStopErrorThresholdNumber"),
+            (
+                "AutoStartStopDtMinNumber",
+                "AutoStartStopErrorThresholdNumber",
+                "AutoStartStopTempHysteresisNumber",
+            ),
         ),
     ):
         for name in names:
@@ -84,7 +88,7 @@ def add_platforms(fake_hass, unique_id="ded", created=None):
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_entities_created_for_a_dedicated_entry(fake_hass, captured, enabled):
-    """Task 5.1: a dedicated instance owns the five controls."""
+    """Task 5.1: a dedicated instance owns the six controls."""
     fake_hass.config_entries.entries.append(
         make_entry(
             {CONF_VTHERM_UNIQUE_ID: VT},

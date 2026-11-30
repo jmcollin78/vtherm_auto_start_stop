@@ -16,6 +16,9 @@ Two properties matter for the port:
 * **Parameters** — ``resolve_params(level)`` is the single place that maps a
   level to its minimum duration and threshold. Phase 2 adds a ``personnalise``
   mode by adding one branch there, without touching the detection code.
+* **Hysteresis** — the temperature margin around the target is a separate,
+  per-thermostat parameter set through ``set_temp_hysteresis``. It is not part
+  of a level, so it never takes part in the level derivation.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ from .const import (
     DEFAULT_ERROR_THRESHOLD,
     DEFAULT_DT_MIN,
     DEFAULT_LEVEL,
+    DEFAULT_TEMP_HYSTERESIS,
     LEVEL_FAST,
     LEVEL_MEDIUM,
     LEVEL_PERSONNALISE,
@@ -46,9 +50,10 @@ _LOGGER = get_vtherm_logger(__name__)
 CYCLE_SEC = 120
 MIN_CYCLE_RATIO = 0.2
 
-#: Temperature hysteresis applied to the projected temperature to avoid rapid
-#: off/on toggling.
-TEMP_HYSTERESIS = 0.5
+#: Default temperature hysteresis (°C) applied to the projected temperature to
+#: avoid rapid off/on toggling. Each thermostat may override it through
+#: :meth:`AutoStartStopDetectionAlgorithm.set_temp_hysteresis`.
+TEMP_HYSTERESIS = DEFAULT_TEMP_HYSTERESIS
 
 #: Minimum duration in minutes, per level.
 DT_MIN: dict[str, float] = {
@@ -159,6 +164,7 @@ class AutoStartStopDetectionAlgorithm:
         self._last_calculation_date: datetime | None = None
         self._last_switch_date: datetime | None = None
         self._last_should_be_off = False
+        self._temp_hysteresis = float(TEMP_HYSTERESIS)
         self.set_params(level, None)
 
     # -- configuration ------------------------------------------------------
@@ -195,6 +201,23 @@ class AutoStartStopDetectionAlgorithm:
         """
         self._level = level or _derive_level(dt_min, error_threshold)
         self._params = LevelParams(float(dt_min), float(error_threshold))
+
+    def set_temp_hysteresis(self, temp_hysteresis: float) -> None:
+        """Set the temperature hysteresis, preserving the accumulation.
+
+        The hysteresis is the margin around the target applied to the projected
+        temperature, for the stop and the restart alike. Like the level
+        parameters it is a reading criterion, so neither the accumulated error
+        nor the switch date is touched. A negative or non-finite value falls
+        back to the default rather than breaking the control cycle.
+        """
+        try:
+            value = float(temp_hysteresis)
+        except (TypeError, ValueError):
+            value = float(TEMP_HYSTERESIS)
+        if value != value or value in (float("inf"), float("-inf")) or value < 0:
+            value = float(TEMP_HYSTERESIS)
+        self._temp_hysteresis = value
 
     def reset_switch_delay(self) -> None:
         """Allow an immediate start/stop after a deliberate user change.
@@ -272,11 +295,12 @@ class AutoStartStopDetectionAlgorithm:
         previous_decision = self._last_should_be_off
         dt_min = self._params.dt_min
         threshold = self._params.error_threshold
+        hysteresis = self._temp_hysteresis
 
         if mode == "heat":
             if (
                 self._accumulated_error <= -threshold
-                and projected_temp >= target_temp + TEMP_HYSTERESIS
+                and projected_temp >= target_temp + hysteresis
                 and minutes_since_switch >= dt_min
             ):
                 _LOGGER.info(
@@ -286,7 +310,7 @@ class AutoStartStopDetectionAlgorithm:
                 )
                 self._last_should_be_off = True
             elif (
-                projected_temp <= target_temp - TEMP_HYSTERESIS
+                projected_temp <= target_temp - hysteresis
                 and minutes_since_switch >= dt_min
             ):
                 _LOGGER.info("%s - auto-start/stop: start heating", self)
@@ -294,7 +318,7 @@ class AutoStartStopDetectionAlgorithm:
         elif mode == "cool":
             if (
                 self._accumulated_error >= threshold
-                and projected_temp <= target_temp - TEMP_HYSTERESIS
+                and projected_temp <= target_temp - hysteresis
                 and minutes_since_switch >= dt_min
             ):
                 _LOGGER.info(
@@ -304,7 +328,7 @@ class AutoStartStopDetectionAlgorithm:
                 )
                 self._last_should_be_off = True
             elif (
-                projected_temp >= target_temp + TEMP_HYSTERESIS
+                projected_temp >= target_temp + hysteresis
                 and minutes_since_switch >= dt_min
             ):
                 _LOGGER.info("%s - auto-start/stop: start cooling", self)
@@ -326,6 +350,11 @@ class AutoStartStopDetectionAlgorithm:
     def dt_min(self) -> float:
         """Return the minimum duration of the configured level, in minutes."""
         return self._params.dt_min
+
+    @property
+    def temp_hysteresis(self) -> float:
+        """Return the temperature hysteresis around the target, in °C."""
+        return self._temp_hysteresis
 
     @property
     def accumulated_error(self) -> float:

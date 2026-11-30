@@ -507,13 +507,13 @@ async def test_parameter_entries_preserve_global_controls_and_entity_choices(
     assert select_id == existing_select.entity_id
     assert hass.states.get(switch_id).state == "off"
     assert hass.states.get(select_id).state == STOP_MODE_OFF
-    # The global entry owns all five controls of the covered thermostat.
+    # The global entry owns all six controls of the covered thermostat.
     owned = {
         item.entity_id
         for item in er.async_entries_for_config_entry(registry, global_entry.entry_id)
     }
     assert {switch_id, select_id} <= owned
-    assert len(owned) == 5
+    assert len(owned) == 6
 
     await hass.services.async_call(
         "select",
@@ -589,7 +589,7 @@ async def test_parameter_entries_preserve_global_controls_and_entity_choices(
     assert select_id is not None
     assert hass.states.get(switch_id).state == "off"
     assert hass.states.get(select_id).state == STOP_MODE_FAN_ONLY
-    assert len(er.async_entries_for_config_entry(registry, global_entry.entry_id)) == 5
+    assert len(er.async_entries_for_config_entry(registry, global_entry.entry_id)) == 6
     assert er.async_entries_for_config_entry(registry, replacement.entry_id) == []
 
 
@@ -807,7 +807,7 @@ async def test_historical_ids_preserve_card_services_and_later_user_renames(
     assert registry.async_get(renamed_id).id == old_select.id
     assert registry.async_get_entity_id("switch", DOMAIN, switch_uid) == ids["switch"]
     owner = global_entry if global_coverage else local
-    assert len(er.async_entries_for_config_entry(registry, owner.entry_id)) == 5
+    assert len(er.async_entries_for_config_entry(registry, owner.entry_id)) == 6
 
 
 @pytest.mark.parametrize("remembered", [False, True])
@@ -872,7 +872,7 @@ async def test_core_cleanup_defers_the_whole_pair_and_recovers_deleted_history(
         )
         == historical["select"]
     )
-    assert len(rows) == 5
+    assert len(rows) == 6
     assert all(row.options[DOMAIN][CONF_ENTITY_IDS_ADOPTED] for row in rows)
     reload.assert_not_awaited()
 

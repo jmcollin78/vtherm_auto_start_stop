@@ -35,6 +35,7 @@ from .const import (
     ENTITY_ERROR_THRESHOLD_SUFFIX,
     ENTITY_LEVEL_SUFFIX,
     ENTITY_STOP_MODE_SUFFIX,
+    ENTITY_TEMP_HYSTERESIS_SUFFIX,
     LEGACY_ENTITY_IDS,
     LEGACY_REGULATION_MODE,
     LEGACY_REGULATION_VALVE,
@@ -63,7 +64,7 @@ _LOGGER = get_vtherm_logger(__name__)
 async def async_attach_managers(hass: HomeAssistant) -> None:
     """Attach the plugin manager to live thermostats that predate the coverage.
 
-    Creating a covering entry while Home Assistant is running adds the five
+    Creating a covering entry while Home Assistant is running adds the six
     controls to the thermostat device, but the thermostat itself is not rebuilt,
     so the core never instantiates the plugin manager. Without a manager the
     controls stay unavailable until the next restart. Running the core's own
@@ -113,6 +114,7 @@ class ControlState:
     stop_mode: str | None = None
     dt_min: float | None = None
     error_threshold: float | None = None
+    temp_hysteresis: float | None = None
     level: str | None = None
 
 
@@ -130,6 +132,8 @@ async def async_apply_controls(hass: HomeAssistant, unique_id: str) -> None:
     Enable and stop mode are required to bootstrap the manager (it cannot detect
     before it knows them). The two detection parameters are applied together when
     both are known, so a partially restored set still initialises the controls.
+    The temperature hysteresis is applied on its own when known; a missing value
+    keeps the default.
     """
     state = control_state(hass, unique_id)
     manager = get_manager(hass, unique_id)
@@ -140,6 +144,7 @@ async def async_apply_controls(hass: HomeAssistant, unique_id: str) -> None:
         state.stop_mode,
         state.dt_min,
         state.error_threshold,
+        state.temp_hysteresis,
     )
 
 
@@ -237,13 +242,14 @@ _CORE_SUFFIXES = {
 }
 
 #: Every control the plugin publishes, as ``(platform, suffix)`` pairs, in a
-#: stable order. The five controls are created, removed and moved together.
+#: stable order. The six controls are created, removed and moved together.
 _PLUGIN_SUFFIXES: tuple[tuple[str, str], ...] = (
     (PLATFORM_SWITCH, ENTITY_ENABLE_SUFFIX),
     (PLATFORM_SELECT, ENTITY_STOP_MODE_SUFFIX),
     (PLATFORM_SELECT, ENTITY_LEVEL_SUFFIX),
     (PLATFORM_NUMBER, ENTITY_DT_MIN_SUFFIX),
     (PLATFORM_NUMBER, ENTITY_ERROR_THRESHOLD_SUFFIX),
+    (PLATFORM_NUMBER, ENTITY_TEMP_HYSTERESIS_SUFFIX),
 )
 
 #: Platforms with a core antecedent, i.e. the only ones allowed to adopt an ID
@@ -294,7 +300,7 @@ def prepare_entity_ids(hass: HomeAssistant, entry: ConfigEntry, unique_id: str) 
     Validate the whole set before changing any registry entry. Never take
     another entity's ID or accept Home Assistant's automatic numeric suffix.
     Only the platforms with a core antecedent (via :data:`_HISTORICAL_PLATFORMS`)
-    adopt a historical ID; the other three never do.
+    adopt a historical ID; the other four never do.
     """
     registry = er.async_get(hass)
     core = _core_entry(hass, unique_id)
@@ -396,7 +402,7 @@ def prepare_entity_ids(hass: HomeAssistant, entry: ConfigEntry, unique_id: str) 
 
 
 def ensure_entities(hass: HomeAssistant, unique_id: str) -> None:
-    """Create the five controls of a thermostat, once.
+    """Create the six controls of a thermostat, once.
 
     Called on manager registration and on each refresh, so a plugin entry loaded
     after the thermostat still ends up creating its controls.
@@ -422,6 +428,7 @@ def ensure_entities(hass: HomeAssistant, unique_id: str) -> None:
     from .number import (
         AutoStartStopDtMinNumber,
         AutoStartStopErrorThresholdNumber,
+        AutoStartStopTempHysteresisNumber,
     )
     from .select import AutoStartStopLevelSelect, AutoStartStopStopModeSelect
     from .switch import AutoStartStopEnableSwitch
@@ -432,6 +439,7 @@ def ensure_entities(hass: HomeAssistant, unique_id: str) -> None:
         AutoStartStopLevelSelect(hass, entry, unique_id),
         AutoStartStopDtMinNumber(hass, entry, unique_id),
         AutoStartStopErrorThresholdNumber(hass, entry, unique_id),
+        AutoStartStopTempHysteresisNumber(hass, entry, unique_id),
     ]
     _domain_data(hass).setdefault(DATA_ENTITIES, {})[unique_id] = controls
     for platform, control in zip(
@@ -439,6 +447,7 @@ def ensure_entities(hass: HomeAssistant, unique_id: str) -> None:
             PLATFORM_SWITCH,
             PLATFORM_SELECT,
             PLATFORM_SELECT,
+            PLATFORM_NUMBER,
             PLATFORM_NUMBER,
             PLATFORM_NUMBER,
         ),

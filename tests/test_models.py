@@ -11,7 +11,9 @@ from custom_components.vtherm_auto_start_stop.const import (
     CONF_LEVEL,
     CONF_DT_MIN,
     CONF_STOP_MODE,
+    CONF_TEMP_HYSTERESIS,
     CONF_VTHERM_UNIQUE_ID,
+    DEFAULT_TEMP_HYSTERESIS,
     LEVEL_FAST,
     LEVEL_MEDIUM,
     LEVEL_PERSONNALISE,
@@ -135,6 +137,7 @@ def test_defaults_without_any_entry():
     assert values[CONF_LEVEL] == LEVEL_SLOW
     assert values[CONF_DT_MIN] == 30
     assert values[CONF_ERROR_THRESHOLD] == 10
+    assert values[CONF_TEMP_HYSTERESIS] == DEFAULT_TEMP_HYSTERESIS == 0.5
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -271,3 +274,36 @@ def test_legacy_level_ignores_unknown_and_missing():
     assert legacy_level({CONF_LEVEL: "unknown"}) is None
     assert legacy_level({}) is None
     assert legacy_level(None) is None
+
+
+# ---------------------------------------------------------------------------
+# Temperature hysteresis seed
+# ---------------------------------------------------------------------------
+
+
+def test_default_config_seeds_the_default_temp_hysteresis():
+    assert default_config()[CONF_TEMP_HYSTERESIS] == DEFAULT_TEMP_HYSTERESIS
+
+
+@pytest.mark.parametrize("level", [LEVEL_FAST, LEVEL_PERSONNALISE])
+def test_temp_hysteresis_seed_is_independent_of_the_level(level):
+    """A seeded hysteresis neither changes nor is changed by the level."""
+    entries = {
+        "ded": {
+            CONF_VTHERM_UNIQUE_ID: VT_A,
+            CONF_LEVEL: level,
+            CONF_DT_MIN: DT_MIN[LEVEL_FAST],
+            CONF_ERROR_THRESHOLD: ERROR_THRESHOLD[LEVEL_FAST],
+            CONF_TEMP_HYSTERESIS: 0.2,
+        }
+    }
+    values = initial_control_defaults(entries, VT_A)
+    assert values[CONF_LEVEL] == LEVEL_FAST
+    assert values[CONF_TEMP_HYSTERESIS] == 0.2
+
+
+@pytest.mark.parametrize("raw", [None, "bogus", float("nan")])
+def test_unusable_temp_hysteresis_seed_falls_back_to_the_default(raw):
+    entries = {"global": {**global_entry(), CONF_TEMP_HYSTERESIS: raw}}
+    values = initial_control_defaults(entries, VT_A)
+    assert values[CONF_TEMP_HYSTERESIS] == DEFAULT_TEMP_HYSTERESIS

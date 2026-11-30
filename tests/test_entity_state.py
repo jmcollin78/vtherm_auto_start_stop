@@ -16,12 +16,14 @@ from custom_components.vtherm_auto_start_stop.const import (
     CONF_STOP_MODE,
     CONF_VTHERM_UNIQUE_ID,
     DATA_ENTRIES,
+    DEFAULT_TEMP_HYSTERESIS,
     DOMAIN,
     ENTITY_DT_MIN_SUFFIX,
     ENTITY_ENABLE_SUFFIX,
     ENTITY_ERROR_THRESHOLD_SUFFIX,
     ENTITY_LEVEL_SUFFIX,
     ENTITY_STOP_MODE_SUFFIX,
+    ENTITY_TEMP_HYSTERESIS_SUFFIX,
     LEVEL_FAST,
     LEVEL_SLOW,
     MANAGER_NAME,
@@ -47,13 +49,14 @@ from pytest_homeassistant_custom_component.common import (
     mock_restore_cache_with_extra_data,
 )
 
-#: The five controls of a thermostat, keyed by a stable short name.
+#: The six controls of a thermostat, keyed by a stable short name.
 CONTROL_SUFFIXES = {
     "switch": ENTITY_ENABLE_SUFFIX,
     "stop_mode": ENTITY_STOP_MODE_SUFFIX,
     "level": ENTITY_LEVEL_SUFFIX,
     "dt_min": ENTITY_DT_MIN_SUFFIX,
     "error_threshold": ENTITY_ERROR_THRESHOLD_SUFFIX,
+    "temp_hysteresis": ENTITY_TEMP_HYSTERESIS_SUFFIX,
 }
 
 #: The platform of each control, in the same order.
@@ -63,6 +66,7 @@ CONTROL_PLATFORMS = {
     "level": "select",
     "dt_min": "number",
     "error_threshold": "number",
+    "temp_hysteresis": "number",
 }
 
 
@@ -135,9 +139,9 @@ async def test_global_only_entities_do_not_create_or_modify_configurations(
             )
         )
     assert all(switches) and all(selects)
-    # One switch, one stop-mode select, one level select and two numbers per
-    # thermostat: five controls each, counted on the global entry.
-    assert len(er.async_entries_for_config_entry(registry, entry.entry_id)) == 10
+    # One switch, one stop-mode select, one level select and three numbers per
+    # thermostat: six controls each, counted on the global entry.
+    assert len(er.async_entries_for_config_entry(registry, entry.entry_id)) == 12
     before_data, before_options = dict(entry.data), dict(entry.options)
     await hass.services.async_call(
         "select",
@@ -217,7 +221,7 @@ async def test_default_edits_initialize_only_new_entities(
     await hass.async_block_till_done()
     assert new.enabled is True and new.stop_mode == "fan_only"
     registry = er.async_get(hass)
-    assert len(er.async_entries_for_config_entry(registry, entry.entry_id)) == 15
+    assert len(er.async_entries_for_config_entry(registry, entry.entry_id)) == 18
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -544,7 +548,7 @@ async def test_global_controls_retain_partial_historical_core_states(
         for row in er.async_entries_for_config_entry(registry, entry.entry_id)
     }
     assert set(ids.values()) <= owned
-    assert len(owned) == 5
+    assert len(owned) == 6
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 
 
@@ -658,7 +662,7 @@ async def test_global_discovery_excludes_initially_ineligible_thermostats(
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     rows = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
-    assert len(rows) == 5
+    assert len(rows) == 6
     assert all(row.unique_id.startswith(f"{eligible.unique_id}_") for row in rows)
 
 
@@ -692,15 +696,15 @@ async def test_eligibility_changes_remove_controls_and_managers(
     assert all(hass.states.get(entity_id) is None for entity_id in ids[0].values())
     assert get_manager(hass, cores[0].unique_id) is None
     assert managers[0].is_configured is False
-    # Two thermostats, one of them no longer covered: five controls remain.
-    assert len(er.async_entries_for_config_entry(registry, entry.entry_id)) == 5
+    # Two thermostats, one of them no longer covered: six controls remain.
+    assert len(er.async_entries_for_config_entry(registry, entry.entry_id)) == 6
     runtime.has_valve_regulation = False
     runtime.entry_infos = dict(cores[0].data)
     assert factory.supports(runtime) is True
     manager = factory.create(runtime)
     manager.post_init(runtime.entry_infos)
     await hass.async_block_till_done()
-    assert len(er.async_entries_for_config_entry(registry, entry.entry_id)) == 10
+    assert len(er.async_entries_for_config_entry(registry, entry.entry_id)) == 12
     assert manager.enabled is True and manager.stop_mode == "dry"
 
 
@@ -850,3 +854,67 @@ async def test_legacy_level_is_not_reapplied_after_restoration(
     assert manager.dt_min == 45
     assert manager.error_threshold == 25
     assert manager.level == LEVEL_PERSONNALISE
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+async def test_temp_hysteresis_write_and_restart(hass, fake_api, monkeypatch, upgrade):
+    """The hysteresis is written without touching the level and is restored.
+
+    ``upgrade`` simulates an installation saved before the hysteresis existed:
+    the other controls are restored and the hysteresis falls back to 0.5 °C.
+    """
+    monkeypatch.setattr(
+        hass.config_entries, "async_reload", AsyncMock(return_value=True)
+    )
+    core = register_core_entry(hass, "chambre")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_LEVEL: LEVEL_FAST, CONF_ENABLED: True, CONF_STOP_MODE: "off"},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    manager = attach_managers(hass, fake_api, [core])[0]
+    await hass.async_block_till_done()
+    ids = control_ids(hass, core.unique_id)
+    assert manager.temp_hysteresis == DEFAULT_TEMP_HYSTERESIS
+    assert float(hass.states.get(ids["temp_hysteresis"]).state) == 0.5
+
+    await hass.services.async_call(
+        "number",
+        "set_value",
+        {"entity_id": ids["dt_min"], "value": 45},
+        blocking=True,
+    )
+    await hass.services.async_call(
+        "number",
+        "set_value",
+        {"entity_id": ids["temp_hysteresis"], "value": 0.2},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert manager.temp_hysteresis == 0.2
+    assert manager.level == LEVEL_PERSONNALISE
+    assert hass.states.get(ids["level"]).state == LEVEL_PERSONNALISE
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    stored = rs.async_get(hass).last_states
+    restored = set(ids.values())
+    if upgrade:
+        restored.discard(ids["temp_hysteresis"])
+    serialized = [
+        (stored[entity_id].state, stored[entity_id].extra_data.as_dict())
+        for entity_id in restored
+    ]
+    mock_restore_cache_with_extra_data(hass, serialized)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    manager = attach_managers(hass, fake_api, [core])[0]
+    await hass.async_block_till_done()
+    expected = DEFAULT_TEMP_HYSTERESIS if upgrade else 0.2
+    assert manager.enabled is True
+    assert manager.dt_min == 45
+    assert manager.level == LEVEL_PERSONNALISE
+    assert manager.temp_hysteresis == expected
+    assert float(hass.states.get(ids["temp_hysteresis"]).state) == expected

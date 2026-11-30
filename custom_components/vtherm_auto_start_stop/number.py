@@ -1,7 +1,9 @@
 """Writable detection parameters of every covered thermostat.
 
-Two numbers carry the detection criteria: the minimum duration before a stop is
-allowed, and the accumulated-error threshold that triggers a decision. They are
+Three numbers carry the detection criteria: the minimum duration before a stop
+is allowed, the accumulated-error threshold that triggers a decision, and the
+temperature hysteresis around the target applied to the projected temperature.
+The first two define the level; the hysteresis is independent of it. They are
 ``RestoreNumber`` entities: a user's value survives reloads and restarts, and the
 configuration entry only seeds them when no restored state exists.
 
@@ -15,7 +17,7 @@ from __future__ import annotations
 
 from homeassistant.components.number import NumberEntity, NumberMode, RestoreNumber
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EntityCategory, UnitOfTime
+from homeassistant.const import EntityCategory, UnitOfTemperature, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -23,15 +25,21 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import (
     CONF_DT_MIN,
     CONF_ERROR_THRESHOLD,
+    CONF_TEMP_HYSTERESIS,
+    DEFAULT_TEMP_HYSTERESIS,
     DOMAIN,
     DT_MIN_MAX_VALUE,
     DT_MIN_MIN_VALUE,
     ENTITY_DT_MIN_SUFFIX,
     ENTITY_ERROR_THRESHOLD_SUFFIX,
+    ENTITY_TEMP_HYSTERESIS_SUFFIX,
     ERROR_THRESHOLD_MAX_VALUE,
     ERROR_THRESHOLD_MIN_VALUE,
     ERROR_THRESHOLD_STEP,
     PLATFORM_NUMBER,
+    TEMP_HYSTERESIS_MAX_VALUE,
+    TEMP_HYSTERESIS_MIN_VALUE,
+    TEMP_HYSTERESIS_STEP,
 )
 from .entity import AutoStartStopEntity
 from .registry import (
@@ -56,7 +64,7 @@ async def async_setup_entry(
 
 
 class _AutoStartStopParameterNumber(AutoStartStopEntity, RestoreNumber):
-    """Base of the two parameter numbers: bounds, refuse, apply to the manager."""
+    """Base of the parameter numbers: bounds, refuse, apply to the manager."""
 
     _attr_entity_category = EntityCategory.CONFIG
     _attr_mode = NumberMode.BOX
@@ -81,7 +89,7 @@ class _AutoStartStopParameterNumber(AutoStartStopEntity, RestoreNumber):
         return float(self._value) if self._value is not None else None
 
     async def async_set_native_value(self, value: float) -> None:
-        """Refuse an out-of-range value explicitly, then apply both parameters."""
+        """Refuse an out-of-range value explicitly, then apply the parameter."""
         if not self._valid_value(value):
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
@@ -107,7 +115,9 @@ class _AutoStartStopParameterNumber(AutoStartStopEntity, RestoreNumber):
                 translation_domain=DOMAIN,
                 translation_key="missing_configuration",
             )
-        if self._control_key == "dt_min":
+        if self._control_key == "temp_hysteresis":
+            await manager.apply_temp_hysteresis(float(value))
+        elif self._control_key == "dt_min":
             await manager.apply_parameters(float(value), manager.error_threshold)
         else:
             await manager.apply_parameters(manager.dt_min, float(value))
@@ -172,3 +182,35 @@ class AutoStartStopErrorThresholdNumber(_AutoStartStopParameterNumber):
 
     def _fallback_value(self) -> float:
         return float(ERROR_THRESHOLD_MIN_VALUE)
+
+
+class AutoStartStopTempHysteresisNumber(_AutoStartStopParameterNumber):
+    """Temperature margin around the target applied to the projected temperature.
+
+    Independent of the level: writing it never changes the derived level.
+    """
+
+    _attr_native_min_value = TEMP_HYSTERESIS_MIN_VALUE
+    _attr_native_max_value = TEMP_HYSTERESIS_MAX_VALUE
+    _attr_native_step = TEMP_HYSTERESIS_STEP
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_icon = "mdi:thermometer-lines"
+    _control_key = "temp_hysteresis"
+
+    def _seed_key(self) -> str:
+        """Return the entry key seeding this control."""
+        return CONF_TEMP_HYSTERESIS
+
+    def __init__(
+        self, hass: HomeAssistant, entry: ConfigEntry, vtherm_unique_id: str
+    ) -> None:
+        super().__init__(
+            hass,
+            vtherm_unique_id,
+            entry.entry_id,
+            entry.title,
+            ENTITY_TEMP_HYSTERESIS_SUFFIX,
+        )
+
+    def _fallback_value(self) -> float:
+        return float(DEFAULT_TEMP_HYSTERESIS)

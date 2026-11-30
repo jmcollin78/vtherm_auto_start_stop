@@ -28,6 +28,7 @@ def test_attribute_keys_match_the_core_feature():
     assert plugin_const.ATTR_ENABLE == "auto_start_stop_enable"
     assert plugin_const.ATTR_LEVEL == "auto_start_stop_level"
     assert plugin_const.ATTR_DTMIN == "auto_start_stop_dtmin"
+    assert plugin_const.ATTR_TEMP_HYSTERESIS == "auto_start_stop_temp_hysteresis"
     assert plugin_const.ATTR_ACCUMULATED_ERROR == "auto_start_stop_accumulated_error"
     assert (
         plugin_const.ATTR_ACCUMULATED_ERROR_THRESHOLD
@@ -91,7 +92,7 @@ def test_configuration_translations_match_direct_flow(filename):
 
 @pytest.mark.parametrize("filename", ["translations/en.json", "translations/fr.json"])
 def test_independent_control_translations_match_entity_options(filename):
-    """Every one of the five controls has its own label."""
+    """Every one of the six controls has its own label."""
     root = Path(plugin_const.__file__).parent
     content = json.loads((root / filename).read_text(encoding="utf-8"))
     assert set(content["entity"]) == {"switch", "select", "number"}
@@ -113,6 +114,7 @@ def test_independent_control_translations_match_entity_options(filename):
     assert set(number) == {
         plugin_const.ENTITY_DT_MIN_SUFFIX,
         plugin_const.ENTITY_ERROR_THRESHOLD_SUFFIX,
+        plugin_const.ENTITY_TEMP_HYSTERESIS_SUFFIX,
     }
     assert all(entry["name"] for entry in number.values())
 

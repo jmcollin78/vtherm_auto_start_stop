@@ -89,6 +89,10 @@ CONF_DT_MIN = "auto_start_stop_dtmin"
 #: Per-instance custom accumulated-error threshold (level ``personnalise``).
 CONF_ERROR_THRESHOLD = "auto_start_stop_error_threshold"
 
+#: Per-instance temperature hysteresis (°C) applied around the target to the
+#: projected temperature. Independent of the level.
+CONF_TEMP_HYSTERESIS = "auto_start_stop_temp_hysteresis"
+
 # ---------------------------------------------------------------------------
 # Level vocabulary (verbatim core values)
 # ---------------------------------------------------------------------------
@@ -128,6 +132,10 @@ DEFAULT_LEVEL = LEVEL_SLOW
 DEFAULT_DT_MIN = 30
 DEFAULT_ERROR_THRESHOLD = 10
 
+#: Default temperature hysteresis (°C). It is not part of any level: selecting a
+#: level never changes it, and changing it never makes the level custom.
+DEFAULT_TEMP_HYSTERESIS = 0.5
+
 # ---------------------------------------------------------------------------
 # Stop modes (verbatim core values)
 # ---------------------------------------------------------------------------
@@ -166,6 +174,7 @@ HVAC_OFF_REASON_AUTO_START_STOP = "hvac_off_auto_start_stop"
 ATTR_ENABLE = "auto_start_stop_enable"
 ATTR_LEVEL = "auto_start_stop_level"
 ATTR_DTMIN = "auto_start_stop_dtmin"
+ATTR_TEMP_HYSTERESIS = "auto_start_stop_temp_hysteresis"
 ATTR_ACCUMULATED_ERROR = "auto_start_stop_accumulated_error"
 ATTR_ACCUMULATED_ERROR_THRESHOLD = "auto_start_stop_accumulated_error_threshold"
 ATTR_LAST_SWITCH_DATE = "auto_start_stop_last_switch_date"
@@ -196,6 +205,9 @@ ENTITY_DT_MIN_SUFFIX = "auto_start_stop_dtmin"
 #: Number unique-id suffix of the accumulated-error threshold.
 ENTITY_ERROR_THRESHOLD_SUFFIX = "auto_start_stop_error_threshold"
 
+#: Number unique-id suffix of the temperature hysteresis, in °C.
+ENTITY_TEMP_HYSTERESIS_SUFFIX = "auto_start_stop_temp_hysteresis"
+
 #: Bound of the minimum-duration entity, in minutes.
 DT_MIN_MIN_VALUE = 5
 DT_MIN_MAX_VALUE = 120
@@ -204,6 +216,11 @@ DT_MIN_MAX_VALUE = 120
 ERROR_THRESHOLD_MIN_VALUE = 1
 ERROR_THRESHOLD_MAX_VALUE = 50
 ERROR_THRESHOLD_STEP = 0.5
+
+#: Bound of the temperature-hysteresis entity, in °C.
+TEMP_HYSTERESIS_MIN_VALUE = 0.0
+TEMP_HYSTERESIS_MAX_VALUE = 1.0
+TEMP_HYSTERESIS_STEP = 0.1
 
 # ---------------------------------------------------------------------------
 # Internal data keys (``hass.data[DOMAIN]``)

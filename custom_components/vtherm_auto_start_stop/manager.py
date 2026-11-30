@@ -36,6 +36,7 @@ from .const import (
     ATTR_LAST_SWITCH_DATE,
     ATTR_LEVEL,
     ATTR_STOP_MODE,
+    ATTR_TEMP_HYSTERESIS,
     CONF_DT_MIN,
     CONF_ENABLED,
     CONF_ERROR_THRESHOLD,
@@ -65,9 +66,9 @@ _LOGGER = get_vtherm_logger(__name__)
 class AutoStartStopManager:
     """The auto start/stop feature manager of one thermostat.
 
-    The manager is the single source of truth of the detection state: the five
-    entities (switch, stop-mode select, level select, two parameter numbers) are
-    views of it. Writing a parameter, selecting a level or toggling the switch
+    The manager is the single source of truth of the detection state: the six
+    entities (switch, stop-mode select, level select, three parameter numbers)
+    are views of it. Writing a parameter, selecting a level or toggling the switch
     all funnel through the manager, which then publishes one update.
     """
 
@@ -175,7 +176,11 @@ class AutoStartStopManager:
         state = control_state(self._hass, self._thermostat.unique_id)
         if state.enabled is not None and state.stop_mode is not None:
             self.restore_entity_state(
-                state.enabled, state.stop_mode, state.dt_min, state.error_threshold
+                state.enabled,
+                state.stop_mode,
+                state.dt_min,
+                state.error_threshold,
+                state.temp_hysteresis,
             )
         self._algorithm.reset_switch_delay()
 
@@ -184,11 +189,12 @@ class AutoStartStopManager:
         ] = self
         _LOGGER.info(
             "%s - auto start/stop registered (level=%s, dt_min=%s, threshold=%s, "
-            "stop_mode=%s, enabled=%s)",
+            "temp_hysteresis=%s, stop_mode=%s, enabled=%s)",
             self,
             self._level,
             self._algorithm.dt_min,
             self._algorithm.accumulated_error_threshold,
+            self._algorithm.temp_hysteresis,
             self._stop_mode,
             self._enabled,
         )
@@ -311,6 +317,7 @@ class AutoStartStopManager:
             ATTR_ENABLE: self.enabled,
             ATTR_LEVEL: self._level,
             ATTR_DTMIN: self._algorithm.dt_min,
+            ATTR_TEMP_HYSTERESIS: self._algorithm.temp_hysteresis,
             ATTR_ACCUMULATED_ERROR: self._algorithm.accumulated_error,
             ATTR_ACCUMULATED_ERROR_THRESHOLD: (
                 self._algorithm.accumulated_error_threshold
@@ -426,12 +433,15 @@ class AutoStartStopManager:
         stop_mode: str,
         dt_min: float | None = None,
         error_threshold: float | None = None,
+        temp_hysteresis: float | None = None,
     ) -> None:
         """Reconcile the manager with a supplied control state.
 
-        The four values come from the thermostat's entities. The two parameters
-        are optional: a partially restored set still initialises the controls, and
-        the missing parameter keeps its seeded value.
+        The five values come from the thermostat's entities. The parameters are
+        optional: a partially restored set still initialises the controls, and
+        a missing parameter keeps its seeded value. The temperature hysteresis
+        is applied on its own, so an installation that never stored one keeps
+        the default.
         """
         if stop_mode not in self.stop_modes:
             _LOGGER.warning(
@@ -444,6 +454,8 @@ class AutoStartStopManager:
         self._stop_mode = normalize_stop_mode(stop_mode)
         if dt_min is not None and error_threshold is not None:
             self._apply_parameters(dt_min, error_threshold)
+        if temp_hysteresis is not None:
+            self._apply_temp_hysteresis(temp_hysteresis)
         self._controls_ready = True
         state = control_state(self._hass, self._thermostat.unique_id)
         state.enabled, state.stop_mode = enabled, self._stop_mode
@@ -457,6 +469,7 @@ class AutoStartStopManager:
         stop_mode: str,
         dt_min: float | None = None,
         error_threshold: float | None = None,
+        temp_hysteresis: float | None = None,
     ) -> None:
         """Apply a complete restored set before enabling detection."""
         if stop_mode not in self.stop_modes:
@@ -471,6 +484,8 @@ class AutoStartStopManager:
         await self.async_set_stop_mode(stop_mode)
         if dt_min is not None and error_threshold is not None:
             self._apply_parameters(dt_min, error_threshold)
+        if temp_hysteresis is not None:
+            self._apply_temp_hysteresis(temp_hysteresis)
         self._controls_ready = True
         if not ready or self._enabled != enabled:
             await self.async_set_enabled(enabled)
@@ -495,13 +510,19 @@ class AutoStartStopManager:
         """Return the current accumulated-error threshold."""
         return self._algorithm.accumulated_error_threshold
 
+    @property
+    def temp_hysteresis(self) -> float:
+        """Return the current temperature hysteresis around the target, in °C."""
+        return self._algorithm.temp_hysteresis
+
     async def apply_level(self, level: str) -> None:
         """Select a named level: write both parameters, then publish once.
 
         ``personnalise`` is not a value to write; the caller refuses it. A named
         level's pair is read from the algorithm's table, so this never diverges
         from :func:`derive_level`. The accumulated deviation is left intact, and
-        the five entities learn of the change through a single notification.
+        the six entities learn of the change through a single notification.
+        The temperature hysteresis is not part of a level and is left as is.
         """
         params = resolve_params(level)
         if level == self._level and params.dt_min == self._algorithm.dt_min:
@@ -546,6 +567,29 @@ class AutoStartStopManager:
         state.dt_min = dt_min
         state.error_threshold = error_threshold
         state.level = self._level
+
+    async def apply_temp_hysteresis(self, temp_hysteresis: float) -> None:
+        """Apply a temperature hysteresis, then publish once.
+
+        The hysteresis is independent of the level: it neither changes nor is
+        derived from it. The accumulated deviation is left intact, for the same
+        reason as :meth:`apply_parameters`.
+        """
+        if temp_hysteresis == self._algorithm.temp_hysteresis:
+            return
+        write_event_log(
+            _LOGGER,
+            self._thermostat,
+            f"Auto start/stop temperature hysteresis changed to {temp_hysteresis}",
+        )
+        self._apply_temp_hysteresis(temp_hysteresis)
+        self._publish_update()
+
+    def _apply_temp_hysteresis(self, temp_hysteresis: float) -> None:
+        """Store the hysteresis in the algorithm and the bridge, without publishing."""
+        self._algorithm.set_temp_hysteresis(temp_hysteresis)
+        state = control_state(self._hass, self._thermostat.unique_id)
+        state.temp_hysteresis = self._algorithm.temp_hysteresis
 
     # ------------------------------------------------------------------
     # Internals
