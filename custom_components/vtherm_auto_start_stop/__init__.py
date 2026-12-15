@@ -9,6 +9,7 @@ refreshes it each cycle and resolves it as the auto-start/stop decision owner.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from typing import Any
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CoreState, Event, HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from vtherm_api import VThermAPI
@@ -25,6 +27,7 @@ from .const import (
     DASHBOARD_DOMAIN,
     DASHBOARD_VERSION,
     DATA_ENTRIES,
+    DATA_PENDING_ENSURE,
     DATA_UNLOADING,
     DOMAIN,
     MANAGER_NAME,
@@ -72,6 +75,59 @@ _VERSION = _manifest_version()
 def _entries(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
     """Return the plugin entries registry (``entry_id`` -> values)."""
     return hass.data.setdefault(DOMAIN, {}).setdefault(DATA_ENTRIES, {})
+
+
+@callback
+def _has_active_entries(hass: HomeAssistant) -> bool:
+    """Return whether at least one loaded entry is not unloading."""
+    data = hass.data.get(DOMAIN)
+    if not data:
+        return False
+    loaded = data.get(DATA_ENTRIES, {})
+    unloading = data.get(DATA_UNLOADING, set())
+    return any(entry_id not in unloading for entry_id in loaded)
+
+
+@callback
+def _schedule_ensure_all_entities(hass: HomeAssistant) -> None:
+    """Defer and coalesce post-removal entity creation past event dispatch."""
+    if not _has_active_entries(hass):
+        return
+    data = hass.data[DOMAIN]
+    if data.get(DATA_PENDING_ENSURE) is not None:
+        return
+    data[DATA_PENDING_ENSURE] = hass.loop.call_soon(_run_deferred_ensure, hass)
+
+
+@callback
+def _cancel_pending_ensure_if_idle(hass: HomeAssistant) -> None:
+    """Cancel any pending deferred ensure callback when no active entry remains."""
+    if _has_active_entries(hass):
+        return
+    data = hass.data.get(DOMAIN)
+    if not data:
+        return
+    handle: asyncio.Handle | None = data.pop(DATA_PENDING_ENSURE, None)
+    if handle is not None:
+        handle.cancel()
+
+
+@callback
+def _run_deferred_ensure(hass: HomeAssistant) -> None:
+    """Execute deferred post-removal entity creation safely."""
+    data = hass.data.get(DOMAIN)
+    if not data:
+        return
+    data.pop(DATA_PENDING_ENSURE, None)
+    if not _has_active_entries(hass):
+        return
+    try:
+        ensure_all_entities(hass)
+    except ConfigEntryError as err:
+        _LOGGER.error(
+            "Could not create auto start/stop entities after registry removal: %s",
+            err,
+        )
 
 
 async def _reresolve_managers(hass: HomeAssistant) -> None:
@@ -141,13 +197,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         @callback
         def registry_changed(event: Event) -> None:
             if event.data["action"] == "remove":
-                ensure_all_entities(hass)
+                _schedule_ensure_all_entities(hass)
             elif event.data["entity_id"].startswith("climate."):
                 hass.async_create_task(async_reconcile_entities(hass))
 
         entry.async_on_unload(
             hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, registry_changed)
         )
+        entry.async_on_unload(lambda: _cancel_pending_ensure_if_idle(hass))
         register_factory(hass, AutoStartStopManagerFactory(hass))
         entry.async_on_unload(entry.add_update_listener(_async_update_options))
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -157,6 +214,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     finally:
         if not complete:
             _entries(hass).pop(entry.entry_id, None)
+            _cancel_pending_ensure_if_idle(hass)
             await async_reconcile_entities(hass)
     return True
 
@@ -177,6 +235,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload an entry, removing the factory once no entry remains."""
     unloading = hass.data.setdefault(DOMAIN, {}).setdefault(DATA_UNLOADING, set())
     unloading.add(entry.entry_id)
+    _cancel_pending_ensure_if_idle(hass)
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         unloading.discard(entry.entry_id)
         return False
@@ -187,5 +246,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         unregister_factory(hass)
     await async_reconcile_entities(hass)
     if not _entries(hass):
+        _cancel_pending_ensure_if_idle(hass)
         hass.data.pop(DOMAIN, None)
     return True

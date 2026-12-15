@@ -436,7 +436,7 @@ Adding or removing a dedicated parameter configuration SHALL NOT duplicate, rena
 
 ### Requirement: Historical entity-id compatibility
 
-Historical core switch and select entity IDs SHALL be reused exactly for globally or individually covered thermostats, including custom IDs, when available. Later user renames SHALL be retained. Unrelated entries SHALL NOT be overwritten, and a conflict SHALL produce an explicit error rather than a silently suffixed replacement.
+Historical core switch and select entity IDs SHALL be reused exactly for globally or individually covered thermostats, including custom IDs, when available. Upon core entity cleanup, every adopted historical control and every companion plugin control SHALL have a live state object in Home Assistant regardless of entity-registry listener registration order or queued removal notifications. If the covering plugin entry is unloaded before deferred post-removal control creation executes, pending creation SHALL be cancelled without creating orphan controls. Later user renames SHALL be retained. Unrelated entries SHALL NOT be overwritten, and a conflict SHALL produce an explicit error rather than a silently suffixed replacement.
 
 #### Scenario: Existing core references remain valid
 
@@ -459,6 +459,26 @@ Historical core switch and select entity IDs SHALL be reused exactly for globall
 - **WHEN** an unrelated entity already owns the historical entity ID
 - **THEN** setup reports an explicit identity conflict without modifying that entity
 - **AND** it does not silently create an entity with a suffixed ID
+
+#### Scenario: Adopted historical controls retain live state after core cleanup regardless of listener order
+
+- **WHEN** a covered thermostat's legacy core switch and stop-mode select are removed from the entity registry during handover
+- **AND** Home Assistant's internal entity-registry tracker is registered either before or after the plugin's entity-registry listener
+- **THEN** all five plugin controls exist in the entity registry with historical IDs adopted for the enable switch and stop-mode select
+- **AND** all five controls have live state objects in Home Assistant (none are missing from the state machine)
+
+#### Scenario: Back-to-back or queued core removals do not strip adopted control states
+
+- **WHEN** both legacy core entities are removed back-to-back with queued removal notifications
+- **THEN** both adopted historical controls and all three companion controls remain present in both the entity registry and Home Assistant's live state machine
+- **AND** no duplicate controls are created
+
+#### Scenario: Unloading the plugin entry cancels pending post-removal control creation
+
+- **WHEN** legacy core entity removal schedules deferred plugin control creation
+- **AND** the covering plugin configuration entry is unloaded before that deferred creation executes
+- **THEN** pending control creation is cancelled or skipped cleanly
+- **AND** no controls or errors are produced for the unloaded entry
 
 ### Requirement: Unmodified VTherm UI Card compatibility
 

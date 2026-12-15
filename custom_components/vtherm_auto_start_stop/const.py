@@ -218,6 +218,7 @@ DATA_CONTROLS = "controls"
 DATA_ENTITIES = "entities"
 DATA_INELIGIBLE = "ineligible"
 DATA_UNLOADING = "unloading"
+DATA_PENDING_ENSURE = "pending_ensure"
 
 #: Dispatcher signal sent when a manager is registered, refreshed with a changed
 #: decision, or reconfigured through one of its entities.
