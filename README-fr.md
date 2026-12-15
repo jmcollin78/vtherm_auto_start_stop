@@ -57,9 +57,13 @@ Régulièrement, le plugin prend une mesure et se pose une seule question :
 4. **La libération** — lorsque l'écart change de signe (la pièce repart dans
    l'autre sens), le score est divisé par deux plutôt que remis à zéro, pour que
    une petite oscillation ne relance pas toute la détection.
-5. **Vos commandes priment** — un changement de preset ou de consigne remet le
-   score à zéro immédiatement : vous avez explicitement demandé autre chose,
-   donc une détection en instance ne peut pas maintenir la décision précédente.
+5. **Vos commandes priment** — un changement de preset ou de consigne efface le
+   délai de bascule et autorise une décision dès le cycle suivant, sans attendre
+   la durée minimale. Le score, lui, est conservé : il mesure un écart observé,
+   pas un choix de l'utilisateur. Si aucun verdict ne se déclenche sur ce cycle
+   (la pièce est proche de la nouvelle consigne), la décision précédente est
+   maintenue lorsqu'elle reste justifiée — baisser le preset d'un thermostat
+   arrêté le laisse arrêté, alors que le remonter libère l'arrêt aussitôt.
 
 La rapidité avec laquelle un arrêt est décidé est réglée par le **niveau** : un
 niveau fixe la **durée minimale** (`dt_min`, le temps pendant lequel l'écart doit

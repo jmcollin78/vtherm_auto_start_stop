@@ -211,6 +211,107 @@ def test_reset_switch_delay_keeps_the_accumulation():
     assert algo.last_switch_date is None
 
 
+def _stopped_algorithm(level=LEVEL_MEDIUM) -> AutoStartStopDetectionAlgorithm:
+    """Return an algorithm stopped on a high deviation, at the current instant."""
+    algo = make(level)
+    minutes = 0
+    while not algo.should_be_turned_off("heat", 21.0, 25.0, 0.5, at(minutes)):
+        minutes += 2
+        assert minutes < 600, "the stop was never detected"
+    return algo
+
+
+def _drift_back_to(algo, start_minute, target_temp, end_temp, slope_min):
+    """Accumulate the opposite error until the deviation flips sign."""
+    for step in range(1, 121):
+        current = 25.0 + (end_temp - 25.0) * step / 120
+        algo.should_be_turned_off(
+            "heat", target_temp, current, slope_min, at(start_minute + step * 2)
+        )
+
+
+def test_lowering_the_target_keeps_the_stop():
+    """Issue #5: dropping the preset of a stopped thermostat must not restart it.
+
+    The cycle after the change falls in the grey zone: the deviation just flipped
+    sign so it is far from the stop threshold, and the projection stays around the
+    room temperature, well above the new target. Answering "not stopped" there
+    restarts the device for the couple of cycles needed to cross the threshold
+    again, which is the reported on/off cycle.
+    """
+    algo = _stopped_algorithm()
+    _drift_back_to(algo, 40, 21.0, 20.6, -0.005)
+    assert algo.accumulated_error > 0
+
+    algo.reset_switch_delay()
+    # Preset comfort (21) -> eco (18) while the room sits at 20.6 °C.
+    decision = algo.should_be_turned_off("heat", 18.0, 20.6, -0.005, at(280))
+    assert decision is True, "lowering the target must keep the thermostat stopped"
+
+
+def test_raising_the_target_releases_the_stop_in_the_grey_zone():
+    """Core bug #1947: a preset change asking for more heat must exit the stop.
+
+    Same grey zone as above (neither verdict fires), but the projection is now
+    below the new target, so the retained stop has to be released.
+    """
+    algo = make(LEVEL_FAST)
+    for minutes in range(0, 20, 2):
+        algo.should_be_turned_off("heat", 17.0, 20.0, 0.1, at(minutes))
+    assert algo.accumulated_error <= -ERROR_THRESHOLD[LEVEL_FAST]
+
+    algo.reset_switch_delay()
+    # Preset eco (17) -> boost (21), room at 19.5 °C with residual +0.2 °C/min.
+    decision = algo.should_be_turned_off("heat", 21.0, 19.5, 0.2, at(21))
+    assert decision is False, "raising the target must release the stop at once"
+
+
+def test_reset_does_not_stop_a_running_thermostat():
+    """Only a retained stop is arbitrated; a running thermostat keeps running.
+
+    A fresh or restored algorithm can carry a saturated negative deviation while
+    its decision is "running". A target change whose next cycle falls in the grey
+    zone must not turn the arbitration into a brand new stop.
+    """
+    algo = make(LEVEL_MEDIUM)
+    algo.restore(-ERROR_THRESHOLD[LEVEL_MEDIUM], None)
+
+    algo.reset_switch_delay()
+    # Room 20.6 °C, target 21 °C: the projection (20.52 °C) stays inside the
+    # hysteresis band, so neither verdict fires and the running state is kept.
+    assert algo.should_be_turned_off("heat", 21.0, 20.6, -0.005, at(0)) is False
+
+
+def test_arbitration_happens_only_on_the_cycle_after_the_reset():
+    """The reset is one-shot: later grey-zone cycles keep the retained decision."""
+    algo = _stopped_algorithm()
+    _drift_back_to(algo, 40, 21.0, 20.6, -0.005)
+
+    algo.reset_switch_delay()
+    assert algo.should_be_turned_off("heat", 18.0, 20.6, -0.005, at(280)) is True
+    assert algo.should_be_turned_off("heat", 18.0, 20.6, -0.005, at(282)) is True
+
+
+def test_release_stop_drops_the_retained_decision():
+    """Disabling the detection releases the stop and cancels any pending reset.
+
+    The disable path is not a user change of the target: the retained stop must
+    not come back on the first cycle after re-enabling, before the deviation has
+    been observed again.
+    """
+    algo = _stopped_algorithm()
+    _drift_back_to(algo, 40, 21.0, 20.6, -0.005)
+    assert algo.accumulated_error > 0
+
+    algo.reset_switch_delay()
+    algo.release_stop()
+
+    assert algo.last_switch_date is None
+    # Same grey-zone cycle as the issue #5 test, where the retained stop would be
+    # arbitrated back to True: after a release there is nothing left to defend.
+    assert algo.should_be_turned_off("heat", 21.0, 20.6, -0.005, at(280)) is False
+
+
 def test_set_level_preserves_the_accumulation():
     """D11: changing the level no longer discards the observed deviation."""
     algo = make(LEVEL_SLOW)

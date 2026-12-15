@@ -226,7 +226,7 @@ class AutoStartStopManager:
             # Disabled: stop accumulating and release any applied stop.
             if self._is_stop_detected:
                 self._is_stop_detected = False
-                self._algorithm.reset_switch_delay()
+                self._algorithm.release_stop()
             return False
 
         now = self._thermostat.now

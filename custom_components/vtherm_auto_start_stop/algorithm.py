@@ -159,6 +159,7 @@ class AutoStartStopDetectionAlgorithm:
         self._last_calculation_date: datetime | None = None
         self._last_switch_date: datetime | None = None
         self._last_should_be_off = False
+        self._reset_pending = False
         self.set_params(level, None)
 
     # -- configuration ------------------------------------------------------
@@ -202,10 +203,32 @@ class AutoStartStopDetectionAlgorithm:
         Called when the preset or the target temperature changes: the user
         explicitly asked for something else, so neither the switch delay nor the
         "too near" guard may hold the previous decision.
+
+        The previous decision itself is kept until the next cycle. Dropping it
+        here would answer "not stopped" when neither branch fires (room near the
+        target, deviation just reset by the sign flip), which the core reads as a
+        start: lowering the target of an already stopped thermostat would then
+        restart it for a couple of cycles before the accumulation crosses the
+        threshold again. The next cycle arbitrates the retained decision against
+        the new target (see :meth:`_arbitrate_after_reset`).
+        """
+        self._last_switch_date = None
+        self._last_calculation_date = None
+        self._reset_pending = True
+
+    def release_stop(self) -> None:
+        """Drop any applied stop and the delay holding it.
+
+        Used where the detection itself stops being relevant rather than the user
+        asking for something else: the feature is disabled, or a manager is
+        initialised and must not inherit a delay. The stop is dropped at once and
+        no arbitration is left pending, so the first cycle afterwards cannot
+        restore it. The accumulation is untouched: it still measures the room.
         """
         self._last_switch_date = None
         self._last_calculation_date = None
         self._last_should_be_off = False
+        self._reset_pending = False
 
     # -- detection ----------------------------------------------------------
 
@@ -230,6 +253,7 @@ class AutoStartStopDetectionAlgorithm:
                 "%s - mandatory parameters missing, auto start/stop stays idle",
                 self,
             )
+            self._reset_pending = False
             self._last_should_be_off = False
             return self._last_should_be_off
 
@@ -272,6 +296,7 @@ class AutoStartStopDetectionAlgorithm:
         previous_decision = self._last_should_be_off
         dt_min = self._params.dt_min
         threshold = self._params.error_threshold
+        decided = False
 
         if mode == "heat":
             if (
@@ -285,12 +310,14 @@ class AutoStartStopDetectionAlgorithm:
                     self,
                 )
                 self._last_should_be_off = True
+                decided = True
             elif (
                 projected_temp <= target_temp - TEMP_HYSTERESIS
                 and minutes_since_switch >= dt_min
             ):
                 _LOGGER.info("%s - auto-start/stop: start heating", self)
                 self._last_should_be_off = False
+                decided = True
         elif mode == "cool":
             if (
                 self._accumulated_error >= threshold
@@ -303,17 +330,70 @@ class AutoStartStopDetectionAlgorithm:
                     self,
                 )
                 self._last_should_be_off = True
+                decided = True
             elif (
                 projected_temp >= target_temp + TEMP_HYSTERESIS
                 and minutes_since_switch >= dt_min
             ):
                 _LOGGER.info("%s - auto-start/stop: start cooling", self)
                 self._last_should_be_off = False
+                decided = True
+
+        if self._reset_pending:
+            self._reset_pending = False
+            if not decided and previous_decision:
+                # Only a stop is worth defending: with no previous stop the
+                # default answer (False) already is the right one, and keeping
+                # "stopped" would stop a running thermostat without any
+                # accumulation - which is also the state of a fresh algorithm.
+                self._last_should_be_off = self._arbitrate_after_reset(
+                    mode, target_temp, projected_temp
+                )
 
         if previous_decision != self._last_should_be_off:
             self._last_switch_date = now
 
         return self._last_should_be_off
+
+    def _arbitrate_after_reset(
+        self, mode: str, target_temp: float, projected_temp: float
+    ) -> bool:
+        """Keep or release a retained decision on the cycle after a user change.
+
+        The cycle following :meth:`reset_switch_delay` may fall in the grey zone
+        where neither branch fires: the deviation was just halved or flipped and
+        the projection sits within the hysteresis band of the new target. The
+        retained stop is then compared with the projection, so that a change of
+        preset or target that still calls for a stop keeps it, while one that
+        calls for heating releases it.
+
+        A higher target while stopped projects below it and releases the stop,
+        which preserves the historical intent of the reset (a user asking for
+        more heat must never stay stuck in auto-stop). A lower target keeps the
+        projection above it and holds the stop, so lowering the preset of an
+        already stopped thermostat no longer restarts it for a couple of cycles.
+
+        Only a retained stop is arbitrated: the caller skips this method when the
+        previous decision was "running", because that answer is already final.
+        """
+        if mode == "heat":
+            keep = projected_temp >= target_temp
+        elif mode == "cool":
+            keep = projected_temp <= target_temp
+        else:
+            # No decision to defend for another mode (``off``, ``auto``...).
+            keep = False
+
+        _LOGGER.debug(
+            "%s - auto-start/stop: no decision on the cycle after a user change, "
+            "projected %.2f vs target %.2f in %s -> %s the previous decision",
+            self,
+            projected_temp,
+            target_temp,
+            mode,
+            "keeping" if keep else "releasing",
+        )
+        return keep
 
     # -- published state ----------------------------------------------------
 
