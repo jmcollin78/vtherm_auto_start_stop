@@ -259,6 +259,35 @@ Writing a detection parameter SHALL NOT reset the accumulated deviation. The dev
 - **THEN** the switch delay is cleared as before
 - **AND** the accumulated deviation is still not reset
 
+### Requirement: A user change keeps a decision the new target still justifies
+
+Clearing the switch delay SHALL NOT by itself release an applied stop. On the cycle following a target or preset change, when neither verdict fires because the projection stays within the hysteresis band of the new target, the algorithm SHALL keep the previous decision when the new target still justifies it, and release it otherwise. Keeping the stop SHALL be limited to a previously stopped thermostat: a running thermostat SHALL never be stopped by the cycle following a reset.
+
+Releasing the stop without that arbitration answers "running" whenever neither verdict fires, which the thermostat applies as a start: lowering the target of an already stopped thermostat would then restart it for the couple of cycles needed by the deviation to cross the threshold again.
+
+#### Scenario: Lowering the target of a stopped thermostat keeps it stopped
+
+- **WHEN** a thermostat is stopped and the user selects a lower preset or target, and the next cycle falls in the hysteresis band
+- **THEN** the stop is kept
+- **AND** the thermostat stays stopped until a verdict changes the decision
+
+#### Scenario: Raising the target releases the stop at once
+
+- **WHEN** a thermostat is stopped and the user selects a higher preset or target, and the next cycle falls in the hysteresis band
+- **THEN** the stop is released immediately, because the projection is below the new target in heating mode
+- **AND** the thermostat restarts without waiting for the minimum duration
+
+#### Scenario: A running thermostat is not stopped by the arbitration
+
+- **WHEN** a thermostat is running with a deviation saturated below the threshold and a target change makes the next cycle fall in the hysteresis band
+- **THEN** the running state is kept
+- **AND** no stop is decided without a verdict
+
+#### Scenario: The arbitration is one-shot
+
+- **WHEN** the cycle following a target or preset change has been arbitrated
+- **THEN** the following cycles are decided by the normal verdicts only
+
 ### Requirement: Elapsed time from the thermostat clock
 
 The manager SHALL measure elapsed time using the thermostat clock, so that two refreshes within the same control cycle count as simultaneous and cannot double the accumulated deviation.

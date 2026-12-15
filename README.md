@@ -54,9 +54,13 @@ Regularly, the plugin takes a measurement and asks one question:
 4. **Releasing the stop** — when the error changes sign (the room starts moving
    the other way), the score is halved rather than reset, so a short wobble does
    not restart the whole detection.
-5. **Your commands win** — changing the preset or the target temperature resets
-   the score immediately: you explicitly asked for something new, so a leftover
-   detection can never hold the previous decision.
+5. **Your commands win** — changing the preset or the target temperature clears
+   the switch delay and lets a decision be taken on the next cycle, without
+   waiting for the minimum duration. The score itself is kept: it measures an
+   observed gap, not a user choice. If neither verdict fires on that cycle (the
+   room is close to the new target), the previous decision is kept when the new
+   target still calls for it — lowering the preset of a stopped thermostat keeps
+   it stopped, while raising it releases the stop at once.
 
 How fast a stop is detected is set by the **level**: a level fixes the
 **minimum duration** (`dt_min`, how long the deviation must persist before any
