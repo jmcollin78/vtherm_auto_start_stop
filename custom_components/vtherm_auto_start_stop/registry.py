@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import inspect
 from itertools import chain
-from typing import TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
 
 from homeassistant.components.climate.const import DOMAIN as CLIMATE_DOMAIN
 from homeassistant.config_entries import ConfigEntry
@@ -60,6 +60,25 @@ def _domain_data(hass: HomeAssistant) -> dict:
 _LOGGER = get_vtherm_logger(__name__)
 
 
+def declared_model(entity: Any) -> Any:
+    """Return the model an entity declares, whatever shape its device info has.
+
+    ``Entity.device_info`` is a ``DeviceInfo`` for most integrations, and that
+    type is a dataclass since Home Assistant 2026.12; its mapping accessors are
+    deprecated and are removed in 2027.12. Some third-party integrations still
+    return a plain mapping, and a sub device returns a ``ChildDeviceInfo`` that
+    has no model at all, so the shapes are told apart here once instead of at
+    each call site. ``Any`` because a plain mapping holds whatever its
+    integration put in it.
+    """
+    device_info = getattr(entity, "device_info", None)
+    if device_info is None:
+        return None
+    if isinstance(device_info, Mapping):
+        return device_info.get("model")
+    return getattr(device_info, "model", None)
+
+
 async def async_attach_managers(hass: HomeAssistant) -> None:
     """Attach the plugin manager to live thermostats that predate the coverage.
 
@@ -75,8 +94,7 @@ async def async_attach_managers(hass: HomeAssistant) -> None:
     if not entities:
         return
     for entity in list(entities):
-        device_info = getattr(entity, "device_info", None) or {}
-        if device_info.get("model") != VT_DOMAIN:
+        if declared_model(entity) != VT_DOMAIN:
             continue
         attach = getattr(
             entity, "async_attach_external_feature_managers", None

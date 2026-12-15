@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from homeassistant.helpers.device_registry import DeviceInfo
 
 from custom_components.vtherm_auto_start_stop.const import (
     CONF_ENABLED,
@@ -16,6 +17,7 @@ from custom_components.vtherm_auto_start_stop.const import (
     PLATFORM_SELECT,
     PLATFORM_SWITCH,
     PLATFORMS,
+    VT_DOMAIN,
 )
 from custom_components.vtherm_auto_start_stop.registry import (
     async_attach_managers,
@@ -189,8 +191,8 @@ def test_dedicated_entry_is_found_by_thermostat(fake_hass):
 class FakeVThermEntity:
     """A live VTherm exposing the attachment routine and its model marker."""
 
-    def __init__(self, model, hook=None):
-        self.device_info = {"model": model}
+    def __init__(self, device_info, hook=None):
+        self.device_info = device_info
         self.hook_calls = 0
         self._hook = hook
 
@@ -200,14 +202,42 @@ class FakeVThermEntity:
             return self._hook()
 
 
+def vtherm_device(model=VT_DOMAIN):
+    """Return the device info the core publishes for one of its thermostats."""
+    return DeviceInfo(identifiers={(VT_DOMAIN, VT)}, model=model)
+
+
+class AttributeOnlyDeviceInfo:
+    """The Home Assistant 2026.12+ shape: an attribute, no mapping accessor.
+
+    ``DeviceInfo`` became a dataclass and its mapping accessors are removed in
+    Home Assistant 2027.12, so reading the model through ``.get()`` must never
+    happen again. The overridden accessors fail the test instead of warning.
+    """
+
+    def __init__(self, model):
+        self.model = model
+
+    def get(self, *args):
+        raise AssertionError("device info mapping access is deprecated")
+
+    def __getitem__(self, key):
+        raise AssertionError("device info mapping access is deprecated")
+
+
+class ChildDeviceLikeInfo:
+    """A sub-device device info, which carries no model at all."""
+
+    identifiers = {(VT_DOMAIN, "child")}
+    name = "Sub device"
+
+
 async def test_attach_managers_runs_the_core_routine_on_live_thermostats(fake_hass):
     """A thermostat covered after startup gets its manager without a restart."""
     from homeassistant.components.climate.const import DOMAIN as CLIMATE_DOMAIN
 
-    from custom_components.vtherm_auto_start_stop.const import VT_DOMAIN
-
-    live = FakeVThermEntity(VT_DOMAIN)
-    other = FakeVThermEntity("other_integration")
+    live = FakeVThermEntity(vtherm_device())
+    other = FakeVThermEntity(vtherm_device("other_integration"))
     fake_hass.data[CLIMATE_DOMAIN] = type(
         "Component", (), {"entities": [live, other]}
     )()
@@ -218,18 +248,57 @@ async def test_attach_managers_runs_the_core_routine_on_live_thermostats(fake_ha
     assert other.hook_calls == 0
 
 
+async def test_attach_managers_reads_the_model_as_an_attribute(fake_hass):
+    """The model is read as an attribute, the only access that survives 2027.12."""
+    from homeassistant.components.climate.const import DOMAIN as CLIMATE_DOMAIN
+
+    live = FakeVThermEntity(AttributeOnlyDeviceInfo(VT_DOMAIN))
+    fake_hass.data[CLIMATE_DOMAIN] = type("Component", (), {"entities": [live]})()
+
+    await async_attach_managers(fake_hass)
+
+    assert live.hook_calls == 1
+
+
+@pytest.mark.parametrize(
+    "device_info",
+    [
+        None,
+        ChildDeviceLikeInfo(),
+        AttributeOnlyDeviceInfo("other_integration"),
+        {},
+        DeviceInfo(identifiers={(VT_DOMAIN, VT)}),
+    ],
+    ids=["none", "child-device", "other-model", "mapping", "model-unset"],
+)
+async def test_attach_managers_ignores_thermostats_without_the_core_model(
+    fake_hass, device_info
+):
+    """A third-party climate entity is skipped, whatever its device info is."""
+    from homeassistant.components.climate.const import DOMAIN as CLIMATE_DOMAIN
+
+    other = FakeVThermEntity(device_info)
+    live = FakeVThermEntity(vtherm_device())
+    fake_hass.data[CLIMATE_DOMAIN] = type(
+        "Component", (), {"entities": [other, live]}
+    )()
+
+    await async_attach_managers(fake_hass)
+
+    assert other.hook_calls == 0
+    assert live.hook_calls == 1
+
+
 async def test_attach_managers_supports_an_async_hook(fake_hass):
     """A hook that returns an awaitable is awaited, not left pending."""
     from homeassistant.components.climate.const import DOMAIN as CLIMATE_DOMAIN
-
-    from custom_components.vtherm_auto_start_stop.const import VT_DOMAIN
 
     awaited = []
 
     async def hook():
         awaited.append(True)
 
-    live = FakeVThermEntity(VT_DOMAIN, hook=hook)
+    live = FakeVThermEntity(vtherm_device(), hook=hook)
     fake_hass.data[CLIMATE_DOMAIN] = type("Component", (), {"entities": [live]})()
 
     await async_attach_managers(fake_hass)
@@ -246,13 +315,11 @@ async def test_attach_managers_survives_a_failing_thermostat(fake_hass, caplog):
     """One failing thermostat does not stop the others from being attached."""
     from homeassistant.components.climate.const import DOMAIN as CLIMATE_DOMAIN
 
-    from custom_components.vtherm_auto_start_stop.const import VT_DOMAIN
-
     def boom():
         raise RuntimeError("boom")
 
-    broken = FakeVThermEntity(VT_DOMAIN, hook=boom)
-    healthy = FakeVThermEntity(VT_DOMAIN)
+    broken = FakeVThermEntity(vtherm_device(), hook=boom)
+    healthy = FakeVThermEntity(vtherm_device())
     fake_hass.data[CLIMATE_DOMAIN] = type(
         "Component", (), {"entities": [broken, healthy]}
     )()
