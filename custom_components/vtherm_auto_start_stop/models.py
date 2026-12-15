@@ -175,10 +175,27 @@ def _as_float(value: Any, fallback: float) -> float:
 
 
 def initial_control_defaults(
-    entries: dict[str, dict[str, Any]], vtherm_unique_id: str | None = None
+    entries: dict[str, dict[str, Any]],
+    vtherm_unique_id: str | None = None,
+    *,
+    core_infos: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Return the seed of each control, never overriding a saved entity state."""
-    values = {**default_config(), **_seed_layer(entries, vtherm_unique_id)}
+    """Return the seed of each control, never overriding a saved entity state.
+
+    When the covering plugin entry carries no detection parameter seed (the
+    normal case for a global entry, which only configures enable and stop mode),
+    a legacy level found on the thermostat's core entry seeds the parameter
+    entities before falling back to the plugin default.
+    """
+    seed = _seed_layer(entries, vtherm_unique_id)
+    values = default_config()
+    if CONF_LEVEL not in seed and (CONF_DT_MIN in seed or CONF_ERROR_THRESHOLD in seed):
+        values.pop(CONF_LEVEL, None)
+    elif CONF_LEVEL not in seed:
+        seeded = legacy_level(core_infos)
+        if seeded is not None:
+            values[CONF_LEVEL] = seeded
+    values.update(seed)
     level, dt_min, threshold = _seed_parameters(values)
     values[CONF_LEVEL] = level
     values[CONF_DT_MIN] = dt_min
@@ -224,9 +241,10 @@ def legacy_level(entry_infos: dict[str, Any] | None) -> str | None:
 
     The core config flow keeps the configured level in the entry even after the
     delegation cleared the feature flag (it only resets the level on a save
-    through its own flow). The plugin reads it when it creates a dedicated
-    instance, so a migrated installation starts at the level the user had
-    chosen rather than at the plugin default.
+    through its own flow). The plugin reads it when seeding a thermostat's
+    controls for the first time (under global or dedicated coverage), so a
+    migrated installation starts at the level the user had chosen rather than
+    at the plugin default.
     """
     if not entry_infos:
         return None

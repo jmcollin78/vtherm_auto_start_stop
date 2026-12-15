@@ -150,9 +150,9 @@ class AutoStartStopManager:
         """Check coverage and register the manager for its thermostat.
 
         ``entry_infos`` is the thermostat configuration the core passes to every
-        manager. The plugin ignores it: its own configuration lives in its
-        config entries, and the legacy level is read when a dedicated entry is
-        created (see the config flow), not from the merged thermostat data.
+        manager. The plugin ignores it here: its own configuration lives in its
+        config entries, and each entity seeds itself once from the covering
+        entry or the thermostat's legacy core level when it has no saved state.
 
         Coverage is answered by :func:`is_covered`. The parameters themselves
         live in the entities: the manager does **not** seed the bridge here, so
@@ -447,9 +447,6 @@ class AutoStartStopManager:
         self._controls_ready = True
         state = control_state(self._hass, self._thermostat.unique_id)
         state.enabled, state.stop_mode = enabled, self._stop_mode
-        state.dt_min = self._algorithm.dt_min
-        state.error_threshold = self._algorithm.accumulated_error_threshold
-        state.level = self._level
 
     async def async_initialize_controls(
         self,

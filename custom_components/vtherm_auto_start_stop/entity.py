@@ -204,9 +204,11 @@ class AutoStartStopEntity(RestoreEntity):
                     self.entity_id,
                     last.state,
                 )
+        core = _core_entry(self.hass, self._vtherm_unique_id)
         defaults = initial_control_defaults(
             self.hass.data.get(DOMAIN, {}).get(DATA_ENTRIES, {}),
             self._vtherm_unique_id,
+            core_infos=entry_config(core) if core is not None else None,
         )
         value = defaults.get(self._seed_key())
         if not self._valid_value(value):
