@@ -850,3 +850,182 @@ async def test_legacy_level_is_not_reapplied_after_restoration(
     assert manager.dt_min == 45
     assert manager.error_threshold == 25
     assert manager.level == LEVEL_PERSONNALISE
+
+
+@pytest.mark.parametrize("in_options", [False, True])
+async def test_global_only_coverage_seeds_legacy_core_level(
+    hass, fake_api, monkeypatch, in_options
+):
+    """Issue #9: a thermostat covered only by the global entry inherits its legacy core level."""
+    monkeypatch.setattr(
+        hass.config_entries, "async_reload", AsyncMock(return_value=True)
+    )
+    core = register_core_entry(hass, "chambre")
+    handover = {
+        "use_auto_start_stop_feature": False,
+        "auto_start_stop_migrated_by": DOMAIN,
+        CONF_LEVEL: LEVEL_FAST,
+    }
+    if in_options:
+        hass.config_entries.async_update_entry(core, options=handover)
+    else:
+        hass.config_entries.async_update_entry(core, data={**core.data, **handover})
+
+    # Global entry as created by the config flow: only enable and stop_mode, no level.
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_ENABLED: True, CONF_STOP_MODE: "off"},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    manager = attach_managers(hass, fake_api, [core])[0]
+    await hass.async_block_till_done()
+    ids = control_ids(hass, core.unique_id)
+
+    assert manager.level == LEVEL_FAST
+    assert manager.dt_min == DT_MIN[LEVEL_FAST]
+    assert manager.error_threshold == ERROR_THRESHOLD[LEVEL_FAST]
+    assert hass.states.get(ids["level"]).state == LEVEL_FAST
+    assert float(hass.states.get(ids["dt_min"]).state) == DT_MIN[LEVEL_FAST]
+    assert (
+        float(hass.states.get(ids["error_threshold"]).state)
+        == ERROR_THRESHOLD[LEVEL_FAST]
+    )
+
+    # Once the user changes the level, a restart keeps the saved entity state
+    # and does not re-seed from the legacy core level.
+    await hass.services.async_call(
+        "select",
+        "select_option",
+        {"entity_id": ids["level"], "option": LEVEL_SLOW},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert manager.level == LEVEL_SLOW
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    stored = rs.async_get(hass).last_states
+    serialized = [
+        (stored[entity_id].state, stored[entity_id].extra_data.as_dict())
+        for entity_id in set(ids.values())
+    ]
+    mock_restore_cache_with_extra_data(hass, serialized)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    manager = attach_managers(hass, fake_api, [core])[0]
+    await hass.async_block_till_done()
+
+    assert manager.level == LEVEL_SLOW
+    assert manager.dt_min == DT_MIN[LEVEL_SLOW]
+    assert manager.error_threshold == ERROR_THRESHOLD[LEVEL_SLOW]
+    assert hass.states.get(ids["level"]).state == LEVEL_SLOW
+
+
+async def test_global_only_seeds_legacy_level_when_manager_attaches_before_entities(
+    hass, fake_api, monkeypatch
+):
+    """Manager attached before entity creation (e.g. waiting for core cleanup) still seeds."""
+    monkeypatch.setattr(
+        hass.config_entries, "async_reload", AsyncMock(return_value=True)
+    )
+    core = register_core_entry(hass, "salon")
+    hass.config_entries.async_update_entry(
+        core,
+        data={
+            **core.data,
+            "use_auto_start_stop_feature": False,
+            "auto_start_stop_migrated_by": DOMAIN,
+            CONF_LEVEL: LEVEL_FAST,
+            "auto_start_stop_entity_ids": {
+                "switch": "switch.salon_enable_auto_start_stop",
+                "select": "select.salon_auto_start_stop_stop_mode",
+            },
+        },
+    )
+    # Simulate the core switch still occupying its historical ID during setup.
+    registry = er.async_get(hass)
+    core_switch = registry.async_get_or_create(
+        "switch",
+        VT_DOMAIN,
+        f"{core.unique_id}_enable_auto_start_stop",
+        config_entry=core,
+        suggested_object_id="salon_enable_auto_start_stop",
+    )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_ENABLED: True, CONF_STOP_MODE: "off"},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    # Attach the manager before the plugin entities can be created.
+    manager = attach_managers(hass, fake_api, [core])[0]
+    await hass.async_block_till_done()
+    assert manager.controls_ready is False
+
+    # Core removes its legacy switch -> plugin creates its five entities.
+    registry.async_remove(core_switch.entity_id)
+    await hass.async_block_till_done()
+
+    ids = control_ids(hass, core.unique_id)
+    assert manager.controls_ready is True
+    assert manager.level == LEVEL_FAST
+    assert manager.dt_min == DT_MIN[LEVEL_FAST]
+    assert manager.error_threshold == ERROR_THRESHOLD[LEVEL_FAST]
+    assert hass.states.get(ids["level"]).state == LEVEL_FAST
+    assert float(hass.states.get(ids["dt_min"]).state) == DT_MIN[LEVEL_FAST]
+    assert (
+        float(hass.states.get(ids["error_threshold"]).state)
+        == ERROR_THRESHOLD[LEVEL_FAST]
+    )
+
+
+async def test_partial_restore_entity_state_does_not_clobber_parameter_seeds(
+    hass, monkeypatch
+):
+    """A manager reconciling switch/select early must not pre-fill parameter bridge with defaults."""
+    from custom_components.vtherm_auto_start_stop.number import (
+        AutoStartStopDtMinNumber,
+        AutoStartStopErrorThresholdNumber,
+    )
+    from custom_components.vtherm_auto_start_stop.registry import control_state
+
+    core = register_core_entry(hass, "bureau")
+    hass.config_entries.async_update_entry(
+        core, data={**core.data, CONF_LEVEL: LEVEL_FAST}
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_ENABLED: True, CONF_STOP_MODE: "off"},
+    )
+    entry.add_to_hass(hass)
+    hass.data[DOMAIN] = {DATA_ENTRIES: {entry.entry_id: dict(entry.data)}}
+
+    runtime = runtime_for(hass, core)
+    from custom_components.vtherm_auto_start_stop.manager import AutoStartStopManager
+
+    manager = AutoStartStopManager(runtime, hass)
+    state = control_state(hass, core.unique_id)
+    state.enabled, state.stop_mode = True, "off"
+    # Switch and stop-mode select restored before the two parameter numbers.
+    manager.post_init(runtime.entry_infos)
+    assert state.dt_min is None
+    assert state.error_threshold is None
+    assert state.level is None
+
+    for idx, cls in enumerate(
+        (AutoStartStopDtMinNumber, AutoStartStopErrorThresholdNumber)
+    ):
+        entity = cls(hass, entry, core.unique_id)
+        entity.hass = hass
+        entity.entity_id = f"number.bureau_{idx}"
+        monkeypatch.setattr(entity, "async_write_ha_state", lambda: None)
+        await entity.async_added_to_hass()
+        await entity.async_will_remove_from_hass()
+
+    assert manager.level == LEVEL_FAST
+    assert manager.dt_min == DT_MIN[LEVEL_FAST]
+    assert manager.error_threshold == ERROR_THRESHOLD[LEVEL_FAST]

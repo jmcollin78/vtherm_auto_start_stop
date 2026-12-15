@@ -220,6 +220,61 @@ def test_multiple_global_entries_produce_one_deterministic_seed():
     )
 
 
+@pytest.mark.parametrize(
+    "level", [LEVEL_VERY_SLOW, LEVEL_SLOW, LEVEL_MEDIUM, LEVEL_FAST]
+)
+def test_core_legacy_level_seeds_when_global_entry_has_no_level(level):
+    """A global entry carries only enable/stop-mode; the core level seeds parameters."""
+    entries = {"global": {CONF_STOP_MODE: STOP_MODE_OFF, CONF_ENABLED: True}}
+    values = initial_control_defaults(
+        entries,
+        VT_A,
+        core_infos={CONF_LEVEL: level},
+    )
+    assert values[CONF_LEVEL] == level
+    assert values[CONF_DT_MIN] == DT_MIN[level]
+    assert values[CONF_ERROR_THRESHOLD] == ERROR_THRESHOLD[level]
+    assert values[CONF_STOP_MODE] == STOP_MODE_OFF
+    assert values[CONF_ENABLED] is True
+
+
+@pytest.mark.parametrize(
+    "raw", [None, {}, {CONF_LEVEL: "auto_start_stop_none"}, {CONF_LEVEL: "unknown"}]
+)
+def test_missing_or_retired_core_level_falls_back_to_default(raw):
+    entries = {"global": {CONF_STOP_MODE: STOP_MODE_OFF, CONF_ENABLED: True}}
+    values = initial_control_defaults(entries, VT_A, core_infos=raw)
+    assert values[CONF_LEVEL] == LEVEL_SLOW
+    assert values[CONF_DT_MIN] == DT_MIN[LEVEL_SLOW]
+    assert values[CONF_ERROR_THRESHOLD] == ERROR_THRESHOLD[LEVEL_SLOW]
+
+
+def test_explicit_entry_level_wins_over_core_legacy_level():
+    entries = {"global": global_entry(level=LEVEL_MEDIUM)}
+    values = initial_control_defaults(
+        entries, VT_A, core_infos={CONF_LEVEL: LEVEL_FAST}
+    )
+    assert values[CONF_LEVEL] == LEVEL_MEDIUM
+    assert values[CONF_DT_MIN] == DT_MIN[LEVEL_MEDIUM]
+    assert values[CONF_ERROR_THRESHOLD] == ERROR_THRESHOLD[LEVEL_MEDIUM]
+
+
+def test_explicit_custom_pair_in_entry_wins_over_core_legacy_level():
+    entries = {
+        "ded": {
+            CONF_VTHERM_UNIQUE_ID: VT_A,
+            CONF_DT_MIN: 45,
+            CONF_ERROR_THRESHOLD: 25,
+        }
+    }
+    values = initial_control_defaults(
+        entries, VT_A, core_infos={CONF_LEVEL: LEVEL_FAST}
+    )
+    assert values[CONF_LEVEL] == LEVEL_PERSONNALISE
+    assert values[CONF_DT_MIN] == 45
+    assert values[CONF_ERROR_THRESHOLD] == 25
+
+
 # ---------------------------------------------------------------------------
 # Remaining helpers
 # ---------------------------------------------------------------------------
