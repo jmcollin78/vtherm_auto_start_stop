@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call
 
 import pytest
 from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
-from homeassistant.core import HomeAssistant, State
+from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import event as ha_event
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -24,6 +27,7 @@ from custom_components.vtherm_auto_start_stop.const import (
     CONF_STOP_MODE,
     CONF_VTHERM_UNIQUE_ID,
     DATA_FACTORY_REGISTERED,
+    DATA_PENDING_ENSURE,
     DOMAIN,
     DASHBOARD_DOMAIN,
     DASHBOARD_VERSION,
@@ -855,6 +859,8 @@ async def test_core_cleanup_defers_the_whole_pair_and_recovers_deleted_history(
         registry.async_remove(historical["switch"])
         await hass.async_block_till_done()
         assert er.async_entries_for_config_entry(registry, local.entry_id) == []
+        assert hass.states.get(historical["switch"]) is None
+        assert hass.states.get(historical["select"]) is None
         registry.async_remove(historical["select"])
         await hass.async_block_till_done()
     rows = er.async_entries_for_config_entry(registry, local.entry_id)
@@ -874,6 +880,8 @@ async def test_core_cleanup_defers_the_whole_pair_and_recovers_deleted_history(
     )
     assert len(rows) == 5
     assert all(row.options[DOMAIN][CONF_ENTITY_IDS_ADOPTED] for row in rows)
+    for row in rows:
+        assert hass.states.get(row.entity_id) is not None
     reload.assert_not_awaited()
 
 
@@ -1083,3 +1091,466 @@ async def test_dashboard_absent_skips_static_path_and_plugin(
     assert fake_api.ui_plugins == {}
     assert "vtherm_dashboard" not in caplog.text
     assert caplog.records == []
+
+
+def _registry_listener_indices(hass: HomeAssistant) -> tuple[int, int]:
+    """Return ``(plugin_idx, tracker_idx)`` on ``EVENT_ENTITY_REGISTRY_UPDATED``."""
+    listeners = hass.bus._listeners.get(er.EVENT_ENTITY_REGISTRY_UPDATED, [])
+    dispatcher = ha_event._KEYED_TRACK_ENTITY_REGISTRY_UPDATED.dispatcher_callable
+    plugin_idx = None
+    tracker_idx = None
+    for idx, (job, _event_filter) in enumerate(listeners):
+        target = job.target
+        if getattr(target, "__name__", None) == "registry_changed":
+            plugin_idx = idx
+        elif isinstance(target, partial) and target.func is dispatcher:
+            tracker_idx = idx
+    assert plugin_idx is not None, "plugin registry_changed listener not registered"
+    assert tracker_idx is not None, "HA keyed entity-registry tracker not registered"
+    return plugin_idx, tracker_idx
+
+
+def _create_legacy_core_controls(
+    hass: HomeAssistant, core: MockConfigEntry, prefix: str
+) -> dict[str, str]:
+    """Register legacy core switch and stop-mode select and save them on core."""
+    registry = er.async_get(hass)
+    historical: dict[str, str] = {}
+    for domain, suffix in (
+        ("switch", "enable_auto_start_stop"),
+        ("select", "auto_start_stop_stop_mode"),
+    ):
+        legacy = registry.async_get_or_create(
+            domain,
+            VT_DOMAIN,
+            f"{core.unique_id}_{suffix}",
+            config_entry=core,
+            suggested_object_id=f"{prefix}_{suffix}",
+        )
+        historical[domain] = legacy.entity_id
+    hass.config_entries.async_update_entry(
+        core, data={**core.data, "auto_start_stop_entity_ids": historical}
+    )
+    return historical
+
+
+def _make_covering_entry(
+    core: MockConfigEntry,
+    coverage: str,
+    *,
+    enabled: bool = True,
+    stop_mode: str = STOP_MODE_OFF,
+    level: str = LEVEL_FAST,
+) -> MockConfigEntry:
+    """Create a global or dedicated plugin config entry."""
+    data = {
+        CONF_ENABLED: enabled,
+        CONF_STOP_MODE: stop_mode,
+        CONF_LEVEL: level,
+    }
+    if coverage == "dedicated":
+        data[CONF_VTHERM_UNIQUE_ID] = core.unique_id
+    return MockConfigEntry(domain=DOMAIN, data=data)
+
+
+@pytest.mark.parametrize("listener_order", ["plugin_first", "tracker_first"])
+@pytest.mark.parametrize("remove_order", [("switch", "select"), ("select", "switch")])
+@pytest.mark.parametrize("coverage", ["global", "dedicated"])
+async def test_handover_preserves_live_states_regardless_of_listener_order(
+    hass: HomeAssistant,
+    fake_api,
+    monkeypatch,
+    listener_order,
+    remove_order,
+    coverage,
+):
+    """AC-01 & AC-02: all five controls stay live regardless of listener/removal order."""
+    import custom_components.vtherm_auto_start_stop.manager as manager_module
+
+    monkeypatch.setattr(manager_module, "async_dispatcher_send", async_dispatcher_send)
+    core = register_core_entry(hass, "handover_order")
+    historical = _create_legacy_core_controls(hass, core, "custom_handover")
+    registry = er.async_get(hass)
+
+    unsub_dummy = None
+    if listener_order == "tracker_first":
+        unsub_dummy = ha_event.async_track_entity_registry_updated_event(
+            hass, "sensor.dummy_tracker_bootstrap", lambda event: None
+        )
+
+    entry = _make_covering_entry(core, coverage)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    if listener_order == "plugin_first":
+        unsub_dummy = ha_event.async_track_entity_registry_updated_event(
+            hass, "sensor.dummy_tracker_bootstrap", lambda event: None
+        )
+
+    try:
+        plugin_idx, tracker_idx = _registry_listener_indices(hass)
+        if listener_order == "plugin_first":
+            assert plugin_idx < tracker_idx
+        else:
+            assert tracker_idx < plugin_idx
+
+        factory = fake_api.managers[MANAGER_NAME]
+        runtime = runtime_for(hass, core)
+        manager = factory.create(runtime)
+        manager.post_init(runtime.entry_infos)
+        await hass.async_block_till_done()
+
+        # Removing only the first legacy core entity keeps creation deferred.
+        registry.async_remove(historical[remove_order[0]])
+        await hass.async_block_till_done()
+        assert er.async_entries_for_config_entry(registry, entry.entry_id) == []
+        assert hass.states.get(historical["switch"]) is None
+        assert hass.states.get(historical["select"]) is None
+
+        # Removing the second completes handover; all 5 controls must be live.
+        registry.async_remove(historical[remove_order[1]])
+        await hass.async_block_till_done()
+
+        rows = er.async_entries_for_config_entry(registry, entry.entry_id)
+        assert len(rows) == 5
+        assert all(row.options[DOMAIN][CONF_ENTITY_IDS_ADOPTED] for row in rows)
+        assert (
+            registry.async_get_entity_id(
+                "switch", DOMAIN, f"{core.unique_id}_{ENTITY_ENABLE_SUFFIX}"
+            )
+            == historical["switch"]
+        )
+        assert (
+            registry.async_get_entity_id(
+                "select", DOMAIN, f"{core.unique_id}_{ENTITY_STOP_MODE_SUFFIX}"
+            )
+            == historical["select"]
+        )
+        for row in rows:
+            state = hass.states.get(row.entity_id)
+            assert state is not None, f"missing live state for {row.entity_id}"
+            assert state.state != "unavailable"
+        assert hass.states.get(historical["switch"]).state == "on"
+        assert hass.states.get(historical["select"]).state == STOP_MODE_OFF
+        assert manager.controls_ready is True
+        assert manager.enabled is True
+        assert manager.stop_mode == STOP_MODE_OFF
+    finally:
+        if unsub_dummy is not None:
+            unsub_dummy()
+
+
+@pytest.mark.parametrize("queue_mode", ["event_bus_queue", "call_soon_queue"])
+@pytest.mark.parametrize("coverage", ["global", "dedicated"])
+async def test_handover_survives_queued_back_to_back_core_removals(
+    hass: HomeAssistant, fake_api, monkeypatch, queue_mode, coverage
+):
+    """AC-03: queued/back-to-back removals of both legacy controls leave all 5 live."""
+    import custom_components.vtherm_auto_start_stop.manager as manager_module
+
+    monkeypatch.setattr(manager_module, "async_dispatcher_send", async_dispatcher_send)
+    core = register_core_entry(hass, "handover_queued")
+    historical = _create_legacy_core_controls(hass, core, "queued_handover")
+    registry = er.async_get(hass)
+
+    entry = _make_covering_entry(core, coverage)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    unsub_dummy = ha_event.async_track_entity_registry_updated_event(
+        hass, "sensor.dummy_tracker_bootstrap", lambda event: None
+    )
+    try:
+        plugin_idx, tracker_idx = _registry_listener_indices(hass)
+        assert plugin_idx < tracker_idx
+
+        factory = fake_api.managers[MANAGER_NAME]
+        runtime = runtime_for(hass, core)
+        manager = factory.create(runtime)
+        manager.post_init(runtime.entry_infos)
+        await hass.async_block_till_done()
+
+        if queue_mode == "event_bus_queue":
+
+            @callback
+            def _remove_both(_event) -> None:
+                # Runs while EventBus._dispatching is True, queuing both removals
+                # in EventBus._event_queue before draining.
+                registry.async_remove(historical["switch"])
+                registry.async_remove(historical["select"])
+
+            unsub_outer = hass.bus.async_listen(
+                "test_trigger_core_cleanup", _remove_both
+            )
+            try:
+                hass.bus.async_fire_internal("test_trigger_core_cleanup")
+            finally:
+                unsub_outer()
+        else:
+            # Simulate a Home Assistant release that schedules remove dispatches
+            # onto the event loop via call_soon after removing both registry rows.
+            bus_cls = type(hass.bus)
+            real_fire = bus_cls.async_fire_internal
+
+            @callback
+            def _deferred_fire(
+                self, event_type, event_data=None, *args, **kwargs
+            ) -> None:
+                if event_type == er.EVENT_ENTITY_REGISTRY_UPDATED:
+                    hass.loop.call_soon(
+                        real_fire, self, event_type, event_data, *args, **kwargs
+                    )
+                else:
+                    real_fire(self, event_type, event_data, *args, **kwargs)
+
+            with monkeypatch.context() as mp:
+                mp.setattr(bus_cls, "async_fire_internal", _deferred_fire)
+                registry.async_remove(historical["switch"])
+                registry.async_remove(historical["select"])
+            # Flush the tick that dispatches both queued remove events before
+            # async_block_till_done() flushes the deferred _run_deferred_ensure
+            # callback and all spawned entity-addition tasks.
+            await asyncio.sleep(0)
+
+        await hass.async_block_till_done()
+
+        rows = er.async_entries_for_config_entry(registry, entry.entry_id)
+        assert len(rows) == 5
+        assert all(row.options[DOMAIN][CONF_ENTITY_IDS_ADOPTED] for row in rows)
+        assert (
+            registry.async_get_entity_id(
+                "switch", DOMAIN, f"{core.unique_id}_{ENTITY_ENABLE_SUFFIX}"
+            )
+            == historical["switch"]
+        )
+        assert (
+            registry.async_get_entity_id(
+                "select", DOMAIN, f"{core.unique_id}_{ENTITY_STOP_MODE_SUFFIX}"
+            )
+            == historical["select"]
+        )
+        for row in rows:
+            state = hass.states.get(row.entity_id)
+            assert state is not None, f"missing live state for {row.entity_id}"
+            assert state.state != "unavailable"
+        assert manager.controls_ready is True
+    finally:
+        unsub_dummy()
+
+
+@pytest.mark.parametrize("other_entry_loaded", [False, True])
+async def test_unload_cancels_pending_deferred_handover_creation(
+    hass: HomeAssistant, fake_api, caplog, other_entry_loaded
+):
+    """AC-05: unloading before the deferred callback runs creates no controls or errors."""
+    core = register_core_entry(hass, "unload_race")
+    historical = _create_legacy_core_controls(hass, core, "unload_race")
+    registry = er.async_get(hass)
+
+    entry = _make_covering_entry(core, "dedicated")
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+
+    other_entry = None
+    if other_entry_loaded:
+        other_core = register_core_entry(hass, "other_loaded")
+        other_entry = _make_covering_entry(other_core, "dedicated")
+        other_entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(other_entry.entry_id)
+    await hass.async_block_till_done()
+
+    # Remove both legacy core entities, scheduling DATA_PENDING_ENSURE, then
+    # immediately unload WITHOUT awaiting async_block_till_done().
+    registry.async_remove(historical["switch"])
+    registry.async_remove(historical["select"])
+    assert hass.data[DOMAIN].get(DATA_PENDING_ENSURE) is not None
+
+    with caplog.at_level("WARNING"):
+        caplog.clear()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert er.async_entries_for_config_entry(registry, entry.entry_id) == []
+    assert registry.async_get(historical["switch"]) is None
+    assert registry.async_get(historical["select"]) is None
+    assert hass.states.get(historical["switch"]) is None
+    assert hass.states.get(historical["select"]) is None
+    if not other_entry_loaded:
+        assert hass.data.get(DOMAIN) is None
+    else:
+        assert hass.data[DOMAIN].get(DATA_PENDING_ENSURE) is None
+        assert other_entry.state is ConfigEntryState.LOADED
+    assert caplog.records == []
+
+
+async def test_burst_and_unrelated_removals_after_handover_are_idempotent(
+    hass: HomeAssistant, fake_api, monkeypatch
+):
+    """AC-06: burst/unrelated removals coalesce into one no-op call and preserve state."""
+    import custom_components.vtherm_auto_start_stop as integration
+    import custom_components.vtherm_auto_start_stop.manager as manager_module
+
+    monkeypatch.setattr(manager_module, "async_dispatcher_send", async_dispatcher_send)
+    core = register_core_entry(hass, "burst_idempotent")
+    historical = _create_legacy_core_controls(hass, core, "burst_idempotent")
+    registry = er.async_get(hass)
+
+    entry = _make_covering_entry(core, "global", enabled=True, stop_mode=STOP_MODE_DRY)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    factory = fake_api.managers[MANAGER_NAME]
+    runtime = runtime_for(hass, core)
+    manager = factory.create(runtime)
+    manager.post_init(runtime.entry_infos)
+    await hass.async_block_till_done()
+
+    registry.async_remove(historical["switch"])
+    registry.async_remove(historical["select"])
+    await hass.async_block_till_done()
+
+    renamed_select = "select.user_renamed_burst_stop_mode"
+    registry.async_update_entity(historical["select"], new_entity_id=renamed_select)
+    await hass.services.async_call(
+        "switch", "turn_off", {"entity_id": historical["switch"]}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(historical["switch"]).state == "off"
+    assert hass.states.get(renamed_select).state == STOP_MODE_DRY
+
+    unrelated_ids = [
+        registry.async_get_or_create(
+            "sensor",
+            "unrelated_integration",
+            f"unrelated_uid_{i}",
+            suggested_object_id=f"unrelated_{i}",
+        ).entity_id
+        for i in range(5)
+    ]
+
+    ensure_calls = 0
+    real_ensure = integration.ensure_all_entities
+
+    def spy_ensure(hass_arg):
+        nonlocal ensure_calls
+        ensure_calls += 1
+        return real_ensure(hass_arg)
+
+    monkeypatch.setattr(integration, "ensure_all_entities", spy_ensure)
+
+    for entity_id in unrelated_ids:
+        registry.async_remove(entity_id)
+    await hass.async_block_till_done()
+
+    assert ensure_calls == 1
+    rows = er.async_entries_for_config_entry(registry, entry.entry_id)
+    assert len(rows) == 5
+    assert (
+        registry.async_get_entity_id(
+            "select", DOMAIN, f"{core.unique_id}_{ENTITY_STOP_MODE_SUFFIX}"
+        )
+        == renamed_select
+    )
+    assert hass.states.get(historical["switch"]).state == "off"
+    assert hass.states.get(renamed_select).state == STOP_MODE_DRY
+    for row in rows:
+        assert hass.states.get(row.entity_id) is not None
+
+
+async def test_handover_without_attached_manager_publishes_unavailable_states_then_recovers(
+    hass: HomeAssistant, fake_api, monkeypatch
+):
+    """AC-07: handover without a manager publishes unavailable states, then recovers."""
+    import custom_components.vtherm_auto_start_stop.manager as manager_module
+
+    monkeypatch.setattr(manager_module, "async_dispatcher_send", async_dispatcher_send)
+    core = register_core_entry(hass, "no_manager_yet")
+    historical = _create_legacy_core_controls(hass, core, "no_manager_yet")
+    registry = er.async_get(hass)
+
+    entry = _make_covering_entry(
+        core, "global", enabled=True, stop_mode=STOP_MODE_FAN_ONLY
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    unsub_dummy = ha_event.async_track_entity_registry_updated_event(
+        hass, "sensor.dummy_tracker_bootstrap", lambda event: None
+    )
+    try:
+        plugin_idx, tracker_idx = _registry_listener_indices(hass)
+        assert plugin_idx < tracker_idx
+
+        registry.async_remove(historical["switch"])
+        registry.async_remove(historical["select"])
+        await hass.async_block_till_done()
+
+        rows = er.async_entries_for_config_entry(registry, entry.entry_id)
+        assert len(rows) == 5
+        for row in rows:
+            state = hass.states.get(row.entity_id)
+            assert state is not None, f"missing state for {row.entity_id}"
+            assert state.state == "unavailable"
+
+        # Now attach the manager and verify all 5 controls transition to available.
+        factory = fake_api.managers[MANAGER_NAME]
+        runtime = runtime_for(hass, core)
+        manager = factory.create(runtime)
+        manager.post_init(runtime.entry_infos)
+        await hass.async_block_till_done()
+
+        for row in rows:
+            state = hass.states.get(row.entity_id)
+            assert state is not None
+            assert state.state != "unavailable"
+        assert hass.states.get(historical["switch"]).state == "on"
+        assert hass.states.get(historical["select"]).state == STOP_MODE_FAN_ONLY
+        assert manager.controls_ready is True
+    finally:
+        unsub_dummy()
+
+
+async def test_deferred_handover_logs_dynamic_identity_conflict_without_crashing(
+    hass: HomeAssistant, fake_api, caplog
+):
+    """AC-08: dynamic post-setup identity conflict logs ERROR without crashing."""
+    core = register_core_entry(hass, "dynamic_conflict")
+    historical = _create_legacy_core_controls(hass, core, "dynamic_conflict")
+    registry = er.async_get(hass)
+
+    entry = _make_covering_entry(core, "dedicated")
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert er.async_entries_for_config_entry(registry, entry.entry_id) == []
+
+    # Remove the first legacy core entity, then let an unrelated integration
+    # occupy its historical entity_id before core cleanup completes.
+    registry.async_remove(historical["switch"])
+    await hass.async_block_till_done()
+    foreign = registry.async_get_or_create(
+        "switch",
+        "unrelated_integration",
+        "foreign_dynamic_uid",
+        suggested_object_id=historical["switch"].split(".", 1)[1],
+    )
+    assert foreign.entity_id == historical["switch"]
+
+    with caplog.at_level("ERROR"):
+        registry.async_remove(historical["select"])
+        await hass.async_block_till_done()
+
+    assert any(
+        record.levelname == "ERROR"
+        and "Could not create auto start/stop entities after registry removal"
+        in record.getMessage()
+        for record in caplog.records
+    )
+    assert registry.async_get(historical["switch"]) == foreign
+    assert er.async_entries_for_config_entry(registry, entry.entry_id) == []
+    assert hass.data[DOMAIN].get(DATA_PENDING_ENSURE) is None

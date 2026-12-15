@@ -17,7 +17,7 @@
     "iot_class": "calculated",
     "issue_tracker": "https://github.com/jmcollin78/vtherm_auto_start_stop/issues",
     "requirements": [
-        "vtherm_api>=0.13.1"
+        "vtherm_api>=0.14.1"
     ],
-    "version": "1.0.0"
+    "version": "1.1.0-beta1"
 }
