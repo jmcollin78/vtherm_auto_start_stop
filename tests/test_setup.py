@@ -83,7 +83,9 @@ class FakeAPI:
         self.unregister_calls += 1
         self.managers.pop(name, None)
 
-    def register_ui_plugin(self, plugin_id, js_url, dashboard_version, **kwargs) -> None:
+    def register_ui_plugin(
+        self, plugin_id, js_url, dashboard_version, **kwargs
+    ) -> None:
         self.ui_plugins[plugin_id] = {
             "js_url": js_url,
             "dashboard_version": dashboard_version,
@@ -1072,7 +1074,9 @@ async def test_dashboard_constraint_accepts_the_betas(
 
     constraint = fake_api.ui_plugins[DOMAIN]["dashboard_version"]
     lower, upper = (part.strip() for part in constraint.split(","))
-    assert lower.startswith(">=0.1.0-"), "the lower bound must start at a pre-release of 0.1.0"
+    assert lower.startswith(
+        ">=0.1.0-"
+    ), "the lower bound must start at a pre-release of 0.1.0"
     assert not lower.startswith(">=0.1.0-beta"), "no particular beta may be pinned"
     assert upper == "<1.0"
 
