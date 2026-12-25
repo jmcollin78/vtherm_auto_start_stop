@@ -216,6 +216,15 @@ class AutoStartStopDetectionAlgorithm:
         self._last_calculation_date = None
         self._reset_pending = True
 
+    def pause_accumulation(self) -> None:
+        """Pause error accumulation without altering the accumulated deviation or decision.
+
+        Clears ``_last_calculation_date`` so that when detection resumes (e.g.
+        after power shedding ends), the elapsed shedding duration is not
+        multiplied into the first resumed cycle's error.
+        """
+        self._last_calculation_date = None
+
     def release_stop(self) -> None:
         """Drop any applied stop and the delay holding it.
 

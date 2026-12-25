@@ -229,6 +229,13 @@ class AutoStartStopManager:
                 self._algorithm.release_stop()
             return False
 
+        if getattr(self._thermostat, "is_overpowering_detected", False) is True:
+            # Overpowering temporarily lowers target_temperature to power_temp;
+            # pause detection so it neither accumulates error against power_temp
+            # nor triggers a stop/start loop with power shedding.
+            self._algorithm.pause_accumulation()
+            return self._is_stop_detected
+
         now = self._thermostat.now
         self._last_refresh = now
 
