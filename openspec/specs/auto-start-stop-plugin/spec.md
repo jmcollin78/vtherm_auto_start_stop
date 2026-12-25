@@ -201,6 +201,12 @@ The attached manager SHALL accumulate the deviation between the current temperat
 - **WHEN** the thermostat has been stopped by the plugin and the deviation comes back within tolerance for long enough
 - **THEN** the manager releases the stop and the thermostat resumes its requested mode
 
+#### Scenario: Detection is suspended while overpowering is active
+
+- **WHEN** the thermostat reports `is_overpowering_detected` as true (power shedding lowering the target temperature to `power_temp`)
+- **THEN** `refresh_state` pauses deviation accumulation, keeps the current stop flag unchanged, and emits neither an event nor a state refresh request
+- **AND** when overpowering ends, the first resumed cycle does not multiply its deviation by the elapsed shedding duration
+
 ### Requirement: Accumulated deviation stays bounded by the threshold
 
 The accumulated deviation SHALL remain bounded to the current error threshold, in both directions. The bound SHALL be re-applied with the current threshold on every detection cycle, so lowering the threshold bounds an existing accumulation and raising it leaves the accumulation where it is. Nothing SHALL be scaled or reconstructed from the previous threshold.

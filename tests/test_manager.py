@@ -160,6 +160,84 @@ async def test_transition_requests_an_immediate_refresh(
     assert thermostat.refresh_requests == 1
 
 
+def _accumulated_error(manager) -> float:
+    attributes: dict = {}
+    manager.add_custom_attributes(attributes)
+    return attributes[MANAGER_ATTRIBUTES_KEY][ATTR_ACCUMULATED_ERROR]
+
+
+async def test_overpowering_suspends_detection_without_accumulating_error(
+    manager_factory, thermostat, add_global_entry
+):
+    """During overpowering, refresh_state must not evaluate power_temp or trigger stop."""
+    add_global_entry(level=LEVEL_FAST)
+    manager = install(manager_factory, thermostat)
+
+    # Seed a small negative error before shedding starts
+    thermostat.target_temperature = 20.0
+    thermostat.current_temperature = 20.5
+    thermostat.last_temperature_slope = 0.0
+    thermostat.advance(2)
+    assert await manager.refresh_state() is False
+    error_before = _accumulated_error(manager)
+    assert error_before < 0
+
+    # Enter overpowering: target drops to power_temp (13.0 °C while room is 22.0 °C)
+    thermostat.is_overpowering_detected = True
+    thermostat.target_temperature = 13.0
+    thermostat.current_temperature = 22.0
+    thermostat.last_temperature_slope = 0.0
+
+    for _ in range(30):
+        thermostat.advance(2)
+        assert await manager.refresh_state() is False
+
+    assert manager.is_auto_stop_detected is False
+    assert _accumulated_error(manager) == error_before
+    assert thermostat.refresh_requests == 0
+    assert thermostat.events == []
+
+    # Exit overpowering after 60 minutes: resumed cycle must not multiply error by the
+    # 60-minute shedding gap (a small 0.5 °C gap should add -0.5, not saturate at -2.0).
+    thermostat.is_overpowering_detected = False
+    thermostat.target_temperature = 21.5
+    thermostat.current_temperature = 22.0
+    thermostat.advance(2)
+    assert await manager.refresh_state() is False
+    assert _accumulated_error(manager) == pytest.approx(error_before - 0.5)
+    assert manager.is_auto_stop_detected is False
+    assert thermostat.refresh_requests == 0
+
+
+async def test_overpowering_preserves_existing_stop_without_emitting_events(
+    manager_factory, thermostat, add_global_entry
+):
+    """If a stop was already detected when overpowering starts, refresh stays a no-op."""
+    add_global_entry(level=LEVEL_FAST)
+    manager = install(manager_factory, thermostat)
+    thermostat.target_temperature = 20.0
+    thermostat.current_temperature = 22.0
+    thermostat.last_temperature_slope = 6.0
+
+    for _ in range(40):
+        thermostat.advance(1)
+        if await manager.refresh_state():
+            break
+
+    assert manager.is_auto_stop_detected is True
+    refreshes_before = thermostat.refresh_requests
+    events_before = len(thermostat.events)
+    error_before = _accumulated_error(manager)
+
+    thermostat.is_overpowering_detected = True
+    thermostat.target_temperature = 13.0
+    thermostat.advance(10)
+    assert await manager.refresh_state() is True
+    assert _accumulated_error(manager) == error_before
+    assert thermostat.refresh_requests == refreshes_before
+    assert len(thermostat.events) == events_before
+
+
 async def test_refresh_and_update_if_changed_reports_the_change(
     manager_factory, thermostat, add_global_entry
 ):

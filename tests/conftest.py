@@ -81,6 +81,7 @@ class FakeThermostat:
         self.last_temperature_slope = 0.0
         self.vtherm_hvac_modes = ["off", "heat", "cool", "fan_only", "dry"]
         self.has_valve_regulation = False
+        self.is_overpowering_detected = False
         self.entry_infos: dict[str, Any] = {}
         self.refresh_requests = 0
         self.events: list[tuple[str, dict]] = []
