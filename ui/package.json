@@ -1,6 +1,6 @@
 {
     "name": "vtherm-auto-start-stop-ui",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "private": true,
     "description": "VTherm Dashboard UI plugin of the auto start/stop integration",
     "type": "module",
@@ -14,7 +14,7 @@
         "test": "vitest run"
     },
     "dependencies": {
-        "@vtherm/dashboard-sdk": "^0.4.0",
+        "@vtherm/dashboard-sdk": "^0.5.2",
         "lit": "^3.3.3"
     },
     "devDependencies": {
