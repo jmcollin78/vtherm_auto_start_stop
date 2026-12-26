@@ -282,6 +282,54 @@ def test_reset_does_not_stop_a_running_thermostat():
     assert algo.should_be_turned_off("heat", 21.0, 20.6, -0.005, at(0)) is False
 
 
+@pytest.mark.parametrize(
+    ("target_temp", "current_temp"),
+    [(21.0, None), (None, 20.6)],
+)
+def test_restored_stop_is_kept_when_a_temperature_is_missing(
+    target_temp,
+    current_temp,
+):
+    """Issue #15: missing startup temperatures must not release a restored stop."""
+    algo = make(LEVEL_MEDIUM)
+    algo.restore(-ERROR_THRESHOLD[LEVEL_MEDIUM], None, True)
+
+    assert (
+        algo.should_be_turned_off(
+            "heat",
+            target_temp,
+            current_temp,
+            -0.005,
+            at(0),
+        )
+        is True
+    )
+
+
+@pytest.mark.parametrize(
+    ("target_temp", "current_temp"),
+    [(21.0, None), (None, 20.6)],
+)
+def test_restored_running_state_is_kept_when_a_temperature_is_missing(
+    target_temp,
+    current_temp,
+):
+    """A restored running thermostat stays running during startup temperatures."""
+    algo = make(LEVEL_MEDIUM)
+    algo.restore(-ERROR_THRESHOLD[LEVEL_MEDIUM], None, False)
+
+    assert (
+        algo.should_be_turned_off(
+            "heat",
+            target_temp,
+            current_temp,
+            -0.005,
+            at(0),
+        )
+        is False
+    )
+
+
 def test_arbitration_happens_only_on_the_cycle_after_the_reset():
     """The reset is one-shot: later grey-zone cycles keep the retained decision."""
     algo = _stopped_algorithm()

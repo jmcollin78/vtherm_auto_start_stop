@@ -124,6 +124,39 @@ async def test_disabled_manager_stays_configured(
     assert section[ATTR_ACCUMULATED_ERROR] == -1.25
 
 
+async def test_restored_stop_survives_startup_and_missing_temperature(
+    manager_factory,
+    thermostat,
+    add_global_entry,
+):
+    """Issue #15: an auto-stop must not restart while startup controls and temperature restore."""
+    add_global_entry(enabled=True)
+    manager = manager_factory(thermostat)
+    manager.post_init({})
+
+    manager.restore_state(
+        State(
+            thermostat.entity_id,
+            "heat",
+            {
+                MANAGER_ATTRIBUTES_KEY: {
+                    ATTR_ENABLE: True,
+                    ATTR_IS_STOP_DETECTED: True,
+                    ATTR_ACCUMULATED_ERROR: -10.0,
+                }
+            },
+        )
+    )
+
+    assert manager.is_detected is True
+
+    manager.restore_entity_state(True, STOP_MODE_OFF, 30.0, 10.0)
+    thermostat.current_temperature = None
+
+    assert await manager.refresh_state() is True
+    assert manager.is_detected is True
+
+
 # ---------------------------------------------------------------------------
 # Refresh and transitions (task 4.3)
 # ---------------------------------------------------------------------------

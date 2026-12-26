@@ -263,7 +263,8 @@ class AutoStartStopDetectionAlgorithm:
                 self,
             )
             self._reset_pending = False
-            self._last_should_be_off = False
+            if mode is None:
+                self._last_should_be_off = False
             return self._last_should_be_off
 
         error = target_temp - current_temp
@@ -437,11 +438,14 @@ class AutoStartStopDetectionAlgorithm:
         self,
         accumulated_error: float | None,
         last_switch_date: datetime | None,
+        last_should_be_off: bool | None = None,
     ) -> None:
         """Restore the algorithm state after a Home Assistant restart."""
         if accumulated_error is not None:
             self._accumulated_error = float(accumulated_error)
         self._last_switch_date = last_switch_date
+        if last_should_be_off is not None:
+            self._last_should_be_off = bool(last_should_be_off)
 
     def __str__(self) -> str:
         return f"AutoStartStopAlgorithm-{self._vtherm_name}"
