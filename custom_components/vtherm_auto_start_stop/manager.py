@@ -79,6 +79,7 @@ class AutoStartStopManager:
         self._controls_ready = False
         self._stop_mode = STOP_MODE_OFF
         self._is_stop_detected = False
+        self._restored_stop_pending = False
         self._algorithm = AutoStartStopDetectionAlgorithm(
             normalize_level(None), str(thermostat)
         )
@@ -112,6 +113,8 @@ class AutoStartStopManager:
     @property
     def is_detected(self) -> bool:
         """Return whether a stop is currently detected."""
+        if not self._controls_ready and self._restored_stop_pending:
+            return True
         return self.enabled and self._is_stop_detected
 
     # The core state arbitration and the core entities read the auto-start/stop
@@ -285,8 +288,15 @@ class AutoStartStopManager:
         if not self._configured:
             return
 
-        self._is_stop_detected = self.enabled and bool(
-            section.get(ATTR_IS_STOP_DETECTED, False)
+        saved_enabled = (
+            bool(section.get(ATTR_ENABLE, False))
+            if not self._controls_ready
+            else self._enabled
+        )
+        saved_stop = bool(section.get(ATTR_IS_STOP_DETECTED, False))
+        self._is_stop_detected = saved_enabled and saved_stop
+        self._restored_stop_pending = (
+            not self._controls_ready and saved_enabled and saved_stop
         )
         last_switch: datetime | None = None
         raw = section.get(ATTR_LAST_SWITCH_DATE)
@@ -299,6 +309,7 @@ class AutoStartStopManager:
         self._algorithm.restore(
             float(accumulated) if accumulated is not None else None,
             last_switch,
+            saved_stop,
         )
 
     def add_listener(self, func) -> None:
@@ -448,6 +459,7 @@ class AutoStartStopManager:
         self._enabled = enabled
         if not enabled:
             self._is_stop_detected = False
+        self._restored_stop_pending = False
         self._stop_mode = normalize_stop_mode(stop_mode)
         if dt_min is not None and error_threshold is not None:
             self._apply_parameters(dt_min, error_threshold)
@@ -476,6 +488,7 @@ class AutoStartStopManager:
         if dt_min is not None and error_threshold is not None:
             self._apply_parameters(dt_min, error_threshold)
         self._controls_ready = True
+        self._restored_stop_pending = False
         if not ready or self._enabled != enabled:
             await self.async_set_enabled(enabled)
         self._publish_update()
